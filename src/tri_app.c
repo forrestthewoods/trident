@@ -49,6 +49,8 @@ static struct {
     struct { TriInputCallback cb; void* user; } inputListeners[TRI_MAX_INPUT_LISTENERS];
     int            inputListenerCount;
     int            mouseButtons;   /* DOM-style bitmask */
+    bool           keyDown[512];   /* by sokol key code */
+    bool           pointerLocked;  /* last state reported with TRI_EVENT_POINTER_LOCK_CHANGE */
     float          lastX, lastY;
 } tri__app;
 
@@ -117,10 +119,20 @@ static void tri__app_init_cb(void) {
     if (tri__app.init) tri__app.init();
 }
 
+static void tri__dispatch_input(TriEvent* ev, uint32_t modifiers);
+
 static void tri__app_frame_cb(void) {
     if (tri__app.stopFrame > 0 && tri__app.frameCount >= tri__app.stopFrame) return; /* frozen (web tests) */
     double timeMs = tri__app.fixedStepMs > 0 ? tri__app.fixedStepMs * tri__app.frameCount
                                              : stm_ms(stm_since(tri__app.startTicks));
+    if (sapp_mouse_locked() != tri__app.pointerLocked) {
+        /* document 'pointerlockchange' */
+        tri__app.pointerLocked = sapp_mouse_locked();
+        TriEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = TRI_EVENT_POINTER_LOCK_CHANGE;
+        tri__dispatch_input(&ev, 0);
+    }
     if (tri__app.frame) tri__app.frame(timeMs);
     tri__app.frameCount++;
     if (tri__app.screenshotPath && tri__app.frameCount == tri__app.screenshotFrame) {
@@ -146,6 +158,66 @@ static void tri__dispatch_input(TriEvent* ev, uint32_t modifiers) {
     ev->metaKey = (modifiers & SAPP_MODIFIER_SUPER) != 0;
     for (int i = 0; i < tri__app.inputListenerCount; i++)
         tri__app.inputListeners[i].cb(ev, tri__app.inputListeners[i].user);
+}
+
+/* sokol key code -> DOM KeyboardEvent.code */
+static const char* tri__dom_code(int k) {
+    static char buf[16][8];
+    static int slot;
+    if (k >= 'A' && k <= 'Z') { char* b = buf[slot++ & 15]; b[0] = 'K'; b[1] = 'e'; b[2] = 'y'; b[3] = (char)k; b[4] = 0; return b; }
+    if (k >= '0' && k <= '9') { char* b = buf[slot++ & 15]; memcpy(b, "Digit", 5); b[5] = (char)k; b[6] = 0; return b; }
+    if (k >= SAPP_KEYCODE_F1 && k <= SAPP_KEYCODE_F12) {
+        static const char* f[12] = { "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12" };
+        return f[k - SAPP_KEYCODE_F1];
+    }
+    if (k >= SAPP_KEYCODE_KP_0 && k <= SAPP_KEYCODE_KP_9) {
+        static const char* n[10] = { "Numpad0", "Numpad1", "Numpad2", "Numpad3", "Numpad4", "Numpad5", "Numpad6", "Numpad7", "Numpad8", "Numpad9" };
+        return n[k - SAPP_KEYCODE_KP_0];
+    }
+    switch (k) {
+    case SAPP_KEYCODE_SPACE: return "Space";
+    case SAPP_KEYCODE_APOSTROPHE: return "Quote";
+    case SAPP_KEYCODE_COMMA: return "Comma";
+    case SAPP_KEYCODE_MINUS: return "Minus";
+    case SAPP_KEYCODE_PERIOD: return "Period";
+    case SAPP_KEYCODE_SLASH: return "Slash";
+    case SAPP_KEYCODE_SEMICOLON: return "Semicolon";
+    case SAPP_KEYCODE_EQUAL: return "Equal";
+    case SAPP_KEYCODE_LEFT_BRACKET: return "BracketLeft";
+    case SAPP_KEYCODE_BACKSLASH: return "Backslash";
+    case SAPP_KEYCODE_RIGHT_BRACKET: return "BracketRight";
+    case SAPP_KEYCODE_GRAVE_ACCENT: return "Backquote";
+    case SAPP_KEYCODE_ESCAPE: return "Escape";
+    case SAPP_KEYCODE_ENTER: return "Enter";
+    case SAPP_KEYCODE_TAB: return "Tab";
+    case SAPP_KEYCODE_BACKSPACE: return "Backspace";
+    case SAPP_KEYCODE_INSERT: return "Insert";
+    case SAPP_KEYCODE_DELETE: return "Delete";
+    case SAPP_KEYCODE_RIGHT: return "ArrowRight";
+    case SAPP_KEYCODE_LEFT: return "ArrowLeft";
+    case SAPP_KEYCODE_DOWN: return "ArrowDown";
+    case SAPP_KEYCODE_UP: return "ArrowUp";
+    case SAPP_KEYCODE_PAGE_UP: return "PageUp";
+    case SAPP_KEYCODE_PAGE_DOWN: return "PageDown";
+    case SAPP_KEYCODE_HOME: return "Home";
+    case SAPP_KEYCODE_END: return "End";
+    case SAPP_KEYCODE_CAPS_LOCK: return "CapsLock";
+    case SAPP_KEYCODE_LEFT_SHIFT: return "ShiftLeft";
+    case SAPP_KEYCODE_LEFT_CONTROL: return "ControlLeft";
+    case SAPP_KEYCODE_LEFT_ALT: return "AltLeft";
+    case SAPP_KEYCODE_LEFT_SUPER: return "MetaLeft";
+    case SAPP_KEYCODE_RIGHT_SHIFT: return "ShiftRight";
+    case SAPP_KEYCODE_RIGHT_CONTROL: return "ControlRight";
+    case SAPP_KEYCODE_RIGHT_ALT: return "AltRight";
+    case SAPP_KEYCODE_RIGHT_SUPER: return "MetaRight";
+    case SAPP_KEYCODE_KP_DECIMAL: return "NumpadDecimal";
+    case SAPP_KEYCODE_KP_DIVIDE: return "NumpadDivide";
+    case SAPP_KEYCODE_KP_MULTIPLY: return "NumpadMultiply";
+    case SAPP_KEYCODE_KP_SUBTRACT: return "NumpadSubtract";
+    case SAPP_KEYCODE_KP_ADD: return "NumpadAdd";
+    case SAPP_KEYCODE_KP_ENTER: return "NumpadEnter";
+    default: return "Unidentified";
+    }
 }
 
 /* sokol button -> DOM MouseEvent.button / .buttons bit */
@@ -216,12 +288,28 @@ static void tri__app_event_cb(const sapp_event* e) {
     case SAPP_EVENTTYPE_KEY_UP:
         ev.type = e->type == SAPP_EVENTTYPE_KEY_DOWN ? TRI_EVENT_KEY_DOWN : TRI_EVENT_KEY_UP;
         ev.keyCode = (int)e->key_code;
+        ev.code = tri__dom_code(ev.keyCode);
+        ev.repeat = e->key_repeat;
+        if (ev.type == TRI_EVENT_KEY_DOWN) tri__app.keyDown[ev.keyCode & 511] = true;
+        else tri__app.keyDown[ev.keyCode & 511] = false;
         tri__dispatch_input(&ev, e->modifiers);
+#if !defined(__EMSCRIPTEN__)
+        /* browsers leave pointer lock on Escape; do the same on the desktop */
+        if (ev.type == TRI_EVENT_KEY_DOWN && ev.keyCode == SAPP_KEYCODE_ESCAPE && sapp_mouse_locked()) sapp_lock_mouse(false);
+#endif
+        return;
+    case SAPP_EVENTTYPE_UNFOCUSED:
+        memset(tri__app.keyDown, 0, sizeof(tri__app.keyDown));
         return;
     default:
         return;
     }
 }
+
+void tri_document_request_pointer_lock(void) { if (tri__app.running) sapp_lock_mouse(true); }
+void tri_document_exit_pointer_lock(void) { if (tri__app.running) sapp_lock_mouse(false); }
+bool tri_document_pointer_locked(void) { return tri__app.running && sapp_mouse_locked(); }
+bool tri_keyboard_is_down(int keyCode) { return keyCode >= 0 && keyCode < 512 && tri__app.keyDown[keyCode]; }
 
 void tri_window_add_event_listener(TriInputCallback callback, void* user) {
     if (tri__app.inputListenerCount >= TRI_MAX_INPUT_LISTENERS) {

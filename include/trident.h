@@ -293,6 +293,14 @@ TriBufferGeometry* tri_ring_geometry_new(float innerRadius, float outerRadius, i
 TriBufferGeometry* tri_lathe_geometry_new(const TriVector2* points, int pointCount, int segments, float phiStart, float phiLength);
 /* (1, 1, 4, 8, 1) */
 TriBufferGeometry* tri_capsule_geometry_new(float radius, float height, int capSegments, int radialSegments, int heightSegments);
+/* new PolyhedronGeometry(vertices, indices, radius = 1, detail = 0) and the Platonic solids (radius = 1, detail = 0).
+   Non-indexed; flat normals at detail 0, smooth above. */
+TriBufferGeometry* tri_polyhedron_geometry_new(const float* vertices, int vertexCount, const uint32_t* indices, int indexCount,
+                                               float radius, int detail);
+TriBufferGeometry* tri_icosahedron_geometry_new(float radius, int detail);
+TriBufferGeometry* tri_octahedron_geometry_new(float radius, int detail);
+TriBufferGeometry* tri_tetrahedron_geometry_new(float radius, int detail);
+TriBufferGeometry* tri_dodecahedron_geometry_new(float radius, int detail);
 /* RoundedBoxGeometry addon: (1, 1, 1, 2, 0.1). Non-indexed. */
 TriBufferGeometry* tri_rounded_box_geometry_new(float width, float height, float depth, int segments, float radius);
 
@@ -1116,6 +1124,7 @@ typedef enum TriEventType {
     TRI_EVENT_WHEEL,
     TRI_EVENT_KEY_DOWN,
     TRI_EVENT_KEY_UP,
+    TRI_EVENT_POINTER_LOCK_CHANGE,   /* document 'pointerlockchange': check tri_document_pointer_locked() */
 } TriEventType;
 
 typedef struct TriEvent {
@@ -1127,16 +1136,84 @@ typedef struct TriEvent {
     float deltaY;             /* wheel, in pixels (positive = scroll down) */
     int   pointerId;          /* touches use their identifier; the mouse is 0 */
     int   keyCode;            /* key events: sokol/GLFW-style key code (ASCII for letters/digits) */
+    const char* code;         /* key events: DOM KeyboardEvent.code ("KeyW", "Space", "ArrowUp", ...) */
+    bool  repeat;             /* key events: auto-repeat */
     bool  ctrlKey, shiftKey, altKey, metaKey;
 } TriEvent;
 
 typedef void (*TriInputCallback)(const TriEvent* event, void* user);
+/* element.requestPointerLock() / document.exitPointerLock() / document.pointerLockElement !== null.
+   The web grants the lock on the next click or key press. Escape leaves the lock (desktop too). */
+void tri_document_request_pointer_lock(void);
+void tri_document_exit_pointer_lock(void);
+bool tri_document_pointer_locked(void);
+/* Whether a key is held (sokol key code, ASCII for letters/digits). Cleared when the window loses focus. */
+bool tri_keyboard_is_down(int keyCode);
 /* domElement.addEventListener(...) for all pointer, wheel and key events. */
 void tri_window_add_event_listener(TriInputCallback callback, void* user);
 
 /* ========================================================================== */
 /*  Addons: OrbitControls, Timer, GLTFLoader, ShadowMapViewer, PMREMGenerator, Stats                                              */
 /* ========================================================================== */
+
+/* Sphere and Capsule (examples/jsm/math/Capsule.js) as plain values. */
+typedef struct TriSphere { TriVector3 center; float radius; } TriSphere;
+TriSphere  tri_sphere(TriVector3 center, float radius);
+typedef struct TriCapsule { TriVector3 start, end; float radius; } TriCapsule;
+/* new Capsule(start, end, radius); three.js defaults: (0,0,0), (0,1,0), 1 */
+TriCapsule tri_capsule(TriVector3 start, TriVector3 end, float radius);
+TriVector3 tri_capsule_get_center(TriCapsule capsule);
+void       tri_capsule_translate(TriCapsule* capsule, TriVector3 v);
+bool       tri_capsule_intersects_box(TriCapsule capsule, TriBox3 box);
+
+/* Octree (examples/jsm/math/Octree.js): triangle soup for capsule / sphere / box / ray
+   collision, as used by three.js's games_fps example. */
+typedef struct TriOctreeResult { bool hit; TriVector3 normal; float depth; } TriOctreeResult;  /* false in three.js = !hit */
+typedef struct TriOctreeRayResult { bool hit; float distance; TriVector3 position; int triangle; } TriOctreeRayResult;
+typedef struct TriOctree {
+    int     trianglesPerLeaf;   /* default 8 */
+    int     maxLevel;           /* default 16 */
+    TriBox3 box;                /* set by build() */
+    int     triangleCount;
+    struct TriOctreeInternal* _internal;
+} TriOctree;
+TriOctree*         tri_octree_new(void);
+void               tri_octree_add_triangle(TriOctree* octree, TriVector3 a, TriVector3 b, TriVector3 c);
+void               tri_octree_build(TriOctree* octree);
+/* octree.fromGraphNode(group): every mesh under group, in world space, then build() */
+void               tri_octree_from_graph_node(TriOctree* octree, void* group);
+TriOctreeResult    tri_octree_capsule_intersect(TriOctree* octree, TriCapsule capsule);
+TriOctreeResult    tri_octree_sphere_intersect(TriOctree* octree, TriSphere sphere);
+TriOctreeResult    tri_octree_box_intersect(TriOctree* octree, TriBox3 box);
+TriOctreeRayResult tri_octree_ray_intersect(TriOctree* octree, TriVector3 origin, TriVector3 direction);
+bool               tri_octree_get_triangle(const TriOctree* octree, int index, TriVector3* a, TriVector3* b, TriVector3* c);
+/* every sub-tree box, depth first (for an OctreeHelper); returns the total count */
+int                tri_octree_get_boxes(const TriOctree* octree, TriBox3* boxes, int max);
+void               tri_octree_clear(TriOctree* octree);
+void               tri_octree_dispose(TriOctree* octree);
+
+/* PointerLockControls (examples/jsm/controls/PointerLockControls.js): mouse look while the
+   pointer is locked. lock() asks for the lock (granted on the next click or key on the web).
+   Listen for changes with onLock / onUnlock / onChange (three.js: 'lock', 'unlock', 'change'). */
+typedef struct TriPointerLockControls {
+    TriCamera* object;
+    bool  enabled;          /* default true */
+    bool  isLocked;
+    float minPolarAngle;    /* default 0 */
+    float maxPolarAngle;    /* default PI */
+    float pointerSpeed;     /* default 1 */
+    void (*onLock)(struct TriPointerLockControls* controls, void* user);
+    void (*onUnlock)(struct TriPointerLockControls* controls, void* user);
+    void (*onChange)(struct TriPointerLockControls* controls, void* user);
+    void* user;
+} TriPointerLockControls;
+TriPointerLockControls* tri_pointer_lock_controls_new(void* camera);
+TriVector3 tri_pointer_lock_controls_get_direction(const TriPointerLockControls* controls);
+void tri_pointer_lock_controls_move_forward(TriPointerLockControls* controls, float distance);  /* parallel to the xz plane */
+void tri_pointer_lock_controls_move_right(TriPointerLockControls* controls, float distance);
+void tri_pointer_lock_controls_lock(TriPointerLockControls* controls);
+void tri_pointer_lock_controls_unlock(TriPointerLockControls* controls);
+void tri_pointer_lock_controls_dispose(TriPointerLockControls* controls);
 
 typedef struct TriOrbitControls {
     TriCamera* object;

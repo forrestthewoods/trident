@@ -352,6 +352,89 @@ void tri_orbit_controls_dispose(TriOrbitControls* c) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* PointerLockControls (three.js examples/jsm/controls/PointerLockControls.js, MIT) */
+/* -------------------------------------------------------------------------- */
+
+#define TRI_PLC_MOUSE_SENSITIVITY 0.002f
+
+static void tri__plc_event(const TriEvent* e, void* user) {
+    TriPointerLockControls* c = (TriPointerLockControls*)user;
+    if (e->type == TRI_EVENT_POINTER_LOCK_CHANGE) {
+        /* onPointerlockChange (the listener stays connected after dispose, like the orbit controls) */
+        if (!c->object) return;
+        if (tri_document_pointer_locked()) {
+            if (c->onLock) c->onLock(c, c->user);
+            c->isLocked = true;
+        } else {
+            if (c->onUnlock) c->onUnlock(c, c->user);
+            c->isLocked = false;
+        }
+        return;
+    }
+    if (e->type != TRI_EVENT_POINTER_MOVE || !c->object) return;
+    /* onMouseMove */
+    if (c->enabled == false || c->isLocked == false) return;
+    TriObject3D* camera = (TriObject3D*)c->object;
+    tri__sync_rotation(camera);
+    TriEuler euler = tri_euler_set_from_quaternion(camera->quaternion, TRI_EULER_YXZ);
+    euler.y -= e->movementX * TRI_PLC_MOUSE_SENSITIVITY * c->pointerSpeed;
+    euler.x -= e->movementY * TRI_PLC_MOUSE_SENSITIVITY * c->pointerSpeed;
+    euler.x = fmaxf(TRI_PI / 2 - c->maxPolarAngle, fminf(TRI_PI / 2 - c->minPolarAngle, euler.x));
+    camera->quaternion = tri_quat_set_from_euler(euler);
+    tri__sync_rotation(camera);
+    if (c->onChange) c->onChange(c, c->user);
+}
+
+TriPointerLockControls* tri_pointer_lock_controls_new(void* cameraArg) {
+    TriObject3D* o = tri__as_object3d(cameraArg, "tri_pointer_lock_controls_new");
+    if (!o) return NULL;
+    TriPointerLockControls* c = (TriPointerLockControls*)tri__alloc(sizeof(TriPointerLockControls));
+    c->object = (TriCamera*)o;
+    c->enabled = true;
+    c->isLocked = false;
+    c->minPolarAngle = 0;
+    c->maxPolarAngle = TRI_PI;
+    c->pointerSpeed = 1.0f;
+    tri_window_add_event_listener(tri__plc_event, c);
+    return c;
+}
+
+TriVector3 tri_pointer_lock_controls_get_direction(const TriPointerLockControls* c) {
+    TriObject3D* camera = (TriObject3D*)c->object;
+    tri__sync_rotation(camera);
+    return tri_vec3_apply_quaternion(tri_vec3(0, 0, -1), camera->quaternion);
+}
+
+static TriVector3 tri__mat4_column(const TriMatrix4* m, int i) {
+    return tri_vec3(m->elements[i * 4], m->elements[i * 4 + 1], m->elements[i * 4 + 2]);
+}
+
+void tri_pointer_lock_controls_move_forward(TriPointerLockControls* c, float distance) {
+    if (c->enabled == false) return;
+    /* move forward parallel to the xz-plane; assumes camera.up is y-up */
+    TriObject3D* camera = (TriObject3D*)c->object;
+    TriVector3 v = tri__mat4_column(&camera->matrix, 0);
+    v = tri_vec3_cross(camera->up, v);
+    camera->position = tri_vec3_add(camera->position, tri_vec3_multiply_scalar(v, distance));
+}
+
+void tri_pointer_lock_controls_move_right(TriPointerLockControls* c, float distance) {
+    if (c->enabled == false) return;
+    TriObject3D* camera = (TriObject3D*)c->object;
+    TriVector3 v = tri__mat4_column(&camera->matrix, 0);
+    camera->position = tri_vec3_add(camera->position, tri_vec3_multiply_scalar(v, distance));
+}
+
+void tri_pointer_lock_controls_lock(TriPointerLockControls* c) { (void)c; tri_document_request_pointer_lock(); }
+void tri_pointer_lock_controls_unlock(TriPointerLockControls* c) { (void)c; tri_document_exit_pointer_lock(); }
+
+void tri_pointer_lock_controls_dispose(TriPointerLockControls* c) {
+    if (!c) return;
+    c->enabled = false;   /* the window keeps the listener; the struct stays alive */
+    c->onLock = c->onUnlock = c->onChange = NULL;
+}
+
+/* -------------------------------------------------------------------------- */
 /* Stats                                                                       */
 /* -------------------------------------------------------------------------- */
 

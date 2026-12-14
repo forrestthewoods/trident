@@ -374,3 +374,186 @@ TriBufferGeometry* tri_rounded_box_geometry_new(float widthF, float heightF, flo
     }
     return g;
 }
+
+/* -------------------------------------------------------------------------- */
+/* PolyhedronGeometry and the Platonic solids                                  */
+/* -------------------------------------------------------------------------- */
+
+static void tri__poly_push(TriFloatArray* vb, const double v[3]) {
+    tri__fa_push(vb, (float)v[0]); tri__fa_push(vb, (float)v[1]); tri__fa_push(vb, (float)v[2]);
+}
+
+/* Vector3.lerp: this += (v - this) * alpha */
+static void tri__lerp3(double out[3], const double a[3], const double b[3], double t) {
+    for (int k = 0; k < 3; k++) out[k] = a[k] + (b[k] - a[k]) * t;
+}
+
+/* JS arrays keep double values; vertexBuffer here holds doubles until the end */
+typedef struct { double* d; int n, cap; } TriDoubleArray;
+static void tri__da_push(TriDoubleArray* a, double v) {
+    if (a->n == a->cap) {
+        a->cap = a->cap ? a->cap * 2 : 192;
+        a->d = (double*)realloc(a->d, sizeof(double) * (size_t)a->cap);
+        if (!a->d) abort();
+    }
+    a->d[a->n++] = v;
+}
+
+static double tri__azimuth(const double v[3]) { return atan2(v[2], -v[0]); }
+static double tri__inclination(const double v[3]) { return atan2(-v[1], sqrt((v[0] * v[0]) + (v[2] * v[2]))); }
+
+static TriBufferGeometry* tri__polyhedron(const double* verticesF, const uint32_t* indices, int indexCount,
+                                          float radiusF, int detail) {
+    (void)tri__poly_push;
+    const double PI = 3.141592653589793;
+    const double radius = radiusF;
+    TriDoubleArray vb = { 0 }, uvb = { 0 };
+    /* subdivide( detail ) */
+    for (int f = 0; f + 2 < indexCount; f += 3) {
+        double a[3], b[3], c[3];
+        for (int k = 0; k < 3; k++) {
+            a[k] = verticesF[indices[f] * 3 + k];
+            b[k] = verticesF[indices[f + 1] * 3 + k];
+            c[k] = verticesF[indices[f + 2] * 3 + k];
+        }
+        const int cols = detail + 1;
+        double* v = (double*)malloc(sizeof(double) * 3 * (size_t)(cols + 1) * (size_t)(cols + 1));
+#define VIJ(i, j) (&v[((i) * (cols + 1) + (j)) * 3])
+        for (int i = 0; i <= cols; i++) {
+            double aj[3], bj[3];
+            tri__lerp3(aj, a, c, (double)i / cols);
+            tri__lerp3(bj, b, c, (double)i / cols);
+            const int rows = cols - i;
+            for (int j = 0; j <= rows; j++) {
+                if (j == 0 && i == cols) memcpy(VIJ(i, j), aj, sizeof(aj));
+                else tri__lerp3(VIJ(i, j), aj, bj, (double)j / rows);
+            }
+        }
+        for (int i = 0; i < cols; i++) {
+            for (int j = 0; j < 2 * (cols - i) - 1; j++) {
+                const int k = j / 2;
+                const double* p[3];
+                if (j % 2 == 0) { p[0] = VIJ(i, k + 1); p[1] = VIJ(i + 1, k); p[2] = VIJ(i, k); }
+                else { p[0] = VIJ(i, k + 1); p[1] = VIJ(i + 1, k + 1); p[2] = VIJ(i + 1, k); }
+                for (int q = 0; q < 3; q++) for (int m = 0; m < 3; m++) tri__da_push(&vb, p[q][m]);
+            }
+        }
+#undef VIJ
+        free(v);
+    }
+    /* applyRadius */
+    for (int i = 0; i < vb.n; i += 3) {
+        double x = vb.d[i], y = vb.d[i + 1], z = vb.d[i + 2];
+        tri__normalize3(&x, &y, &z);
+        vb.d[i] = x * radius; vb.d[i + 1] = y * radius; vb.d[i + 2] = z * radius;
+    }
+    /* generateUVs */
+    for (int i = 0; i < vb.n; i += 3) {
+        const double* vert = &vb.d[i];
+        const double u = tri__azimuth(vert) / 2 / PI + 0.5;
+        const double vv = tri__inclination(vert) / PI + 0.5;
+        tri__da_push(&uvb, u);
+        tri__da_push(&uvb, 1 - vv);
+    }
+    /* correctUVs */
+    for (int i = 0, j = 0; i < vb.n; i += 9, j += 6) {
+        const double* a = &vb.d[i];
+        const double* b = &vb.d[i + 3];
+        const double* c = &vb.d[i + 6];
+        const double uvx[3] = { uvb.d[j], uvb.d[j + 2], uvb.d[j + 4] };
+        double centroid[3];
+        for (int k = 0; k < 3; k++) centroid[k] = (a[k] + b[k] + c[k]) / 3;
+        const double azi = tri__azimuth(centroid);
+        const double* vecs[3] = { a, b, c };
+        for (int q = 0; q < 3; q++) {
+            const int stride = j + q * 2;
+            if ((azi < 0) && (uvx[q] == 1)) uvb.d[stride] = uvx[q] - 1;
+            if ((vecs[q][0] == 0) && (vecs[q][2] == 0)) uvb.d[stride] = azi / 2 / PI + 0.5;
+        }
+    }
+    /* correctSeam */
+    for (int i = 0; i < uvb.n; i += 6) {
+        const double x0 = uvb.d[i], x1 = uvb.d[i + 2], x2 = uvb.d[i + 4];
+        const double mx = fmax(x0, fmax(x1, x2)), mn = fmin(x0, fmin(x1, x2));
+        if (mx > 0.9 && mn < 0.1) {
+            if (x0 < 0.2) uvb.d[i] += 1;
+            if (x1 < 0.2) uvb.d[i + 2] += 1;
+            if (x2 < 0.2) uvb.d[i + 4] += 1;
+        }
+    }
+    TriBufferGeometry* g = tri_buffer_geometry_new();
+    g->type = "PolyhedronGeometry";
+    const int count = vb.n / 3;
+    TriBufferAttribute* pos = tri_buffer_attribute_new(NULL, count, 3);
+    TriBufferAttribute* nrm = tri_buffer_attribute_new(NULL, count, 3);
+    TriBufferAttribute* uv = tri_buffer_attribute_new(NULL, count, 2);
+    for (int i = 0; i < vb.n; i++) ((float*)pos->array)[i] = ((float*)nrm->array)[i] = (float)vb.d[i];
+    for (int i = 0; i < uvb.n; i++) ((float*)uv->array)[i] = (float)uvb.d[i];
+    tri_buffer_geometry_set_attribute(g, "position", pos);
+    tri_buffer_geometry_set_attribute(g, "normal", nrm);
+    tri_buffer_geometry_set_attribute(g, "uv", uv);
+    if (detail == 0) {
+        tri_buffer_geometry_compute_vertex_normals(g); /* flat normals */
+    } else {
+        /* normalizeNormals: on the float32 values */
+        float* n = (float*)nrm->array;
+        for (int i = 0; i < count; i++) {
+            double x = n[i * 3], y = n[i * 3 + 1], z = n[i * 3 + 2];
+            tri__normalize3(&x, &y, &z);
+            n[i * 3] = (float)x; n[i * 3 + 1] = (float)y; n[i * 3 + 2] = (float)z;
+        }
+    }
+    free(vb.d);
+    free(uvb.d);
+    return g;
+}
+
+TriBufferGeometry* tri_polyhedron_geometry_new(const float* vertices, int vertexCount, const uint32_t* indices, int indexCount,
+                                               float radius, int detail) {
+    double* v = (double*)malloc(sizeof(double) * 3 * (size_t)(vertexCount > 0 ? vertexCount : 1));
+    for (int i = 0; i < vertexCount * 3; i++) v[i] = vertices[i];
+    TriBufferGeometry* g = tri__polyhedron(v, indices, indexCount, radius, detail);
+    free(v);
+    return g;
+}
+
+TriBufferGeometry* tri_icosahedron_geometry_new(float radius, int detail) {
+    const double t = (1 + sqrt(5.0)) / 2;
+    const double vertices[] = { -1, t, 0, 1, t, 0, -1, -t, 0, 1, -t, 0, 0, -1, t, 0, 1, t, 0, -1, -t, 0, 1, -t, t, 0, -1, t, 0, 1, -t, 0, -1, -t, 0, 1 };
+    static const uint32_t indices[] = { 0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
+                                        3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1 };
+    TriBufferGeometry* g = tri__polyhedron(vertices, indices, 60, radius, detail);
+    g->type = "IcosahedronGeometry";
+    return g;
+}
+
+TriBufferGeometry* tri_octahedron_geometry_new(float radius, int detail) {
+    static const double vertices[] = { 1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1 };
+    static const uint32_t indices[] = { 0, 2, 4, 0, 4, 3, 0, 3, 5, 0, 5, 2, 1, 2, 5, 1, 5, 3, 1, 3, 4, 1, 4, 2 };
+    TriBufferGeometry* g = tri__polyhedron(vertices, indices, 24, radius, detail);
+    g->type = "OctahedronGeometry";
+    return g;
+}
+
+TriBufferGeometry* tri_tetrahedron_geometry_new(float radius, int detail) {
+    static const double vertices[] = { 1, 1, 1, -1, -1, 1, -1, 1, -1, 1, -1, -1 };
+    static const uint32_t indices[] = { 2, 1, 0, 0, 3, 2, 1, 3, 0, 2, 3, 1 };
+    TriBufferGeometry* g = tri__polyhedron(vertices, indices, 12, radius, detail);
+    g->type = "TetrahedronGeometry";
+    return g;
+}
+
+TriBufferGeometry* tri_dodecahedron_geometry_new(float radius, int detail) {
+    const double t = (1 + sqrt(5.0)) / 2;
+    const double r = 1 / t;
+    const double vertices[] = { -1, -1, -1, -1, -1, 1, -1, 1, -1, -1, 1, 1, 1, -1, -1, 1, -1, 1, 1, 1, -1, 1, 1, 1,
+                               0, -r, -t, 0, -r, t, 0, r, -t, 0, r, t, -r, -t, 0, -r, t, 0, r, -t, 0, r, t, 0,
+                               -t, 0, -r, t, 0, -r, -t, 0, r, t, 0, r };
+    static const uint32_t indices[] = { 3, 11, 7, 3, 7, 15, 3, 15, 13, 7, 19, 17, 7, 17, 6, 7, 6, 15, 17, 4, 8, 17, 8, 10, 17, 10, 6,
+        8, 0, 16, 8, 16, 2, 8, 2, 10, 0, 12, 1, 0, 1, 18, 0, 18, 16, 6, 10, 2, 6, 2, 13, 6, 13, 15, 2, 16, 18, 2, 18, 3, 2, 3, 13,
+        18, 1, 9, 18, 9, 11, 18, 11, 3, 4, 14, 12, 4, 12, 0, 4, 0, 8, 11, 9, 5, 11, 5, 19, 11, 19, 7, 19, 5, 14, 19, 14, 4, 19, 4, 17,
+        1, 12, 14, 1, 14, 5, 1, 5, 9 };
+    TriBufferGeometry* g = tri__polyhedron(vertices, indices, 108, radius, detail);
+    g->type = "DodecahedronGeometry";
+    return g;
+}

@@ -227,6 +227,12 @@ int main(void) {
         out_geometry("lathe_default", tri_lathe_geometry_new(NULL, 0, 12, 0, 2 * TRI_PI));
     }
     out_geometry("capsule", tri_capsule_geometry_new(0.5f, 1.5f, 4, 8, 2));
+    out_geometry("icosahedron0", tri_icosahedron_geometry_new(1.5f, 0));
+    out_geometry("icosahedron5", tri_icosahedron_geometry_new(0.2f, 5));
+    out_geometry("octahedron2", tri_octahedron_geometry_new(1, 2));
+    out_geometry("tetrahedron1", tri_tetrahedron_geometry_new(2, 1));
+    out_geometry("dodecahedron0", tri_dodecahedron_geometry_new(1, 0));
+    out_geometry("dodecahedron1", tri_dodecahedron_geometry_new(0.5f, 1));
     out_geometry("rounded_box", tri_rounded_box_geometry_new(2, 1.5f, 1, 2, 0.25f));
     out_geometry("rounded_box_big_radius", tri_rounded_box_geometry_new(1, 3, 2, 3, 2));
     {
@@ -282,6 +288,45 @@ int main(void) {
         out_geometry("shape_multi", tri_shape_geometry_new_multi(multi, 2, 4));
         tri_path_dispose(shape);
         tri_path_dispose(star);
+    }
+    {
+        /* Octree + Capsule (games_fps style) */
+        TriGroup* world = tri_group_new();
+        TriMesh* floor = tri_mesh_new(tri_box_geometry_new(20, 1, 20, 1, 1, 1), NULL);
+        floor->position = tri_vec3(0, -0.5f, 0);
+        tri_object3d_add(world, floor);
+        TriMesh* ramp = tri_mesh_new(tri_box_geometry_new(4, 0.5f, 6, 2, 1, 3), NULL);
+        ramp->position = tri_vec3(3, 0.5f, -2);
+        ramp->rotation.x = 0.4f;
+        tri_object3d_add(world, ramp);
+        TriMesh* ball = tri_mesh_new(tri_icosahedron_geometry_new(1.5f, 2), NULL);
+        ball->position = tri_vec3(-3, 1, 1);
+        tri_object3d_add(world, ball);
+        TriOctree* octree = tri_octree_new();
+        tri_octree_from_graph_node(octree, world);
+        float ob[6] = { octree->box.min.x, octree->box.min.y, octree->box.min.z, octree->box.max.x, octree->box.max.y, octree->box.max.z };
+        out_floats("octree_box", ob, 6);
+        float res[64]; int n = 0;
+        TriCapsule caps[4] = { tri_capsule(tri_vec3(0, 0.2f, 0), tri_vec3(0, 1, 0), 0.35f),
+                               tri_capsule(tri_vec3(3.3f, 0.6f, -1.7f), tri_vec3(3.3f, 1.5f, -1.7f), 0.35f),
+                               tri_capsule(tri_vec3(-1.6f, 0.5f, 1), tri_vec3(-1.6f, 1.4f, 1), 0.35f),
+                               tri_capsule(tri_vec3(5, 5, 5), tri_vec3(5, 6, 5), 0.35f) };
+        for (int i = 0; i < 4; i++) {
+            TriOctreeResult r = tri_octree_capsule_intersect(octree, caps[i]);
+            res[n++] = r.hit; res[n++] = r.hit ? r.normal.x : 0; res[n++] = r.hit ? r.normal.y : 0; res[n++] = r.hit ? r.normal.z : 0; res[n++] = r.hit ? r.depth : 0;
+        }
+        TriSphere sph[3] = { tri_sphere(tri_vec3(-3, 2.4f, 1), 0.2f), tri_sphere(tri_vec3(1, 0.1f, 1), 0.2f), tri_sphere(tri_vec3(0, 3, 0), 0.2f) };
+        for (int i = 0; i < 3; i++) {
+            TriOctreeResult r = tri_octree_sphere_intersect(octree, sph[i]);
+            res[n++] = r.hit; res[n++] = r.hit ? r.normal.x : 0; res[n++] = r.hit ? r.normal.y : 0; res[n++] = r.hit ? r.normal.z : 0; res[n++] = r.hit ? r.depth : 0;
+        }
+        TriBox3 bx = { tri_vec3(-0.5f, -0.2f, -0.5f), tri_vec3(0.5f, 0.8f, 0.5f) };
+        TriOctreeResult br = tri_octree_box_intersect(octree, bx);
+        res[n++] = br.hit; res[n++] = br.normal.x; res[n++] = br.normal.y; res[n++] = br.normal.z; res[n++] = br.depth;
+        TriOctreeRayResult rr = tri_octree_ray_intersect(octree, tri_vec3(-3, 10, 1.2f), tri_vec3(0, -1, 0));
+        res[n++] = rr.hit; res[n++] = rr.distance; res[n++] = rr.position.x; res[n++] = rr.position.y; res[n++] = rr.position.z;
+        out_floats("octree_queries", res, n);
+        tri_octree_dispose(octree);
     }
     TriBufferGeometry* moved = tri_box_geometry_new(1, 1, 1, 1, 1, 1);
     tri_buffer_geometry_rotate_x(moved, 0.4f);

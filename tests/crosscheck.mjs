@@ -5,6 +5,8 @@
 import * as THREE from 'three';
 import { readFileSync } from 'node:fs';
 import { makeRandom } from './web/tri_random.js';
+import { Octree } from 'three/addons/math/Octree.js';
+import { Capsule } from 'three/addons/math/Capsule.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
 const out = {};
@@ -147,6 +149,37 @@ geo('capsule', new THREE.CapsuleGeometry(0.5, 1.5, 4, 8, 2));
   star.holes.push(sh);
   geo('shape_star', new THREE.ShapeGeometry(star, 12));
   geo('shape_multi', new THREE.ShapeGeometry([star, shape], 4));
+}
+geo('icosahedron0', new THREE.IcosahedronGeometry(1.5, 0));
+geo('icosahedron5', new THREE.IcosahedronGeometry(f(0.2), 5));
+geo('octahedron2', new THREE.OctahedronGeometry(1, 2));
+geo('tetrahedron1', new THREE.TetrahedronGeometry(2, 1));
+geo('dodecahedron0', new THREE.DodecahedronGeometry(1, 0));
+geo('dodecahedron1', new THREE.DodecahedronGeometry(0.5, 1));
+{
+  const world = new THREE.Group();
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(20, 1, 20));
+  floor.position.set(0, -0.5, 0);
+  world.add(floor);
+  const ramp = new THREE.Mesh(new THREE.BoxGeometry(4, 0.5, 6, 2, 1, 3));
+  ramp.position.set(3, 0.5, -2);
+  ramp.rotation.x = f(0.4);
+  world.add(ramp);
+  const ball = new THREE.Mesh(new THREE.IcosahedronGeometry(1.5, 2));
+  ball.position.set(-3, 1, 1);
+  world.add(ball);
+  const octree = new Octree().fromGraphNode(world);
+  put('octree_box', [...v3(octree.box.min), ...v3(octree.box.max)]);
+  const res = [];
+  const V = (x, y, z) => new THREE.Vector3(f(x), f(y), f(z));
+  const push = (r) => { if (r) res.push(1, r.normal.x, r.normal.y, r.normal.z, r.depth); else res.push(0, 0, 0, 0, 0); };
+  for (const c of [new Capsule(V(0, 0.2, 0), V(0, 1, 0), f(0.35)), new Capsule(V(3.3, 0.6, -1.7), V(3.3, 1.5, -1.7), f(0.35)),
+    new Capsule(V(-1.6, 0.5, 1), V(-1.6, 1.4, 1), f(0.35)), new Capsule(V(5, 5, 5), V(5, 6, 5), f(0.35))]) push(octree.capsuleIntersect(c));
+  for (const sp of [new THREE.Sphere(V(-3, 2.4, 1), f(0.2)), new THREE.Sphere(V(1, 0.1, 1), f(0.2)), new THREE.Sphere(V(0, 3, 0), f(0.2))]) push(octree.sphereIntersect(sp));
+  push(octree.boxIntersect(new THREE.Box3(V(-0.5, -0.2, -0.5), V(0.5, 0.8, 0.5))));
+  const rr = octree.rayIntersect(new THREE.Ray(V(-3, 10, 1.2), V(0, -1, 0)));
+  res.push(rr ? 1 : 0, rr.distance, rr.position.x, rr.position.y, rr.position.z);
+  put('octree_queries', res);
 }
 geo('rounded_box', new RoundedBoxGeometry(2, 1.5, 1, 2, 0.25));
 geo('rounded_box_big_radius', new RoundedBoxGeometry(1, 3, 2, 3, 2));
