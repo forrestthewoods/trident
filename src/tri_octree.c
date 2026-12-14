@@ -612,3 +612,58 @@ int tri_octree_get_boxes(const TriOctree* o, TriBox3* boxes, int max) {
     leaf_boxes(o->_internal->root, boxes, &count, max);
     return count;
 }
+
+/* -------------------------------------------------------------------------- */
+/* OctreeHelper (examples/jsm/helpers/OctreeHelper.js)                         */
+/* -------------------------------------------------------------------------- */
+
+static TriBufferGeometry* tri__octree_helper_geometry(const TriOctree* octree) {
+    int count = tri_octree_get_boxes(octree, NULL, 0);
+    TriBox3* boxes = (TriBox3*)tri__alloc(sizeof(TriBox3) * (size_t)(count > 0 ? count : 1));
+    tri_octree_get_boxes(octree, boxes, count);
+    float* v = (float*)tri__alloc(sizeof(float) * 72 * (size_t)(count > 0 ? count : 1));
+    float* p = v;
+#define TRI__PUSH(x, y, z) (*p++ = (x), *p++ = (y), *p++ = (z))
+    for (int i = 0; i < count; i++) {
+        TriVector3 mn = boxes[i].min, mx = boxes[i].max;
+        TRI__PUSH(mx.x, mx.y, mx.z); TRI__PUSH(mn.x, mx.y, mx.z); /* 0, 1 */
+        TRI__PUSH(mn.x, mx.y, mx.z); TRI__PUSH(mn.x, mn.y, mx.z); /* 1, 2 */
+        TRI__PUSH(mn.x, mn.y, mx.z); TRI__PUSH(mx.x, mn.y, mx.z); /* 2, 3 */
+        TRI__PUSH(mx.x, mn.y, mx.z); TRI__PUSH(mx.x, mx.y, mx.z); /* 3, 0 */
+
+        TRI__PUSH(mx.x, mx.y, mn.z); TRI__PUSH(mn.x, mx.y, mn.z); /* 4, 5 */
+        TRI__PUSH(mn.x, mx.y, mn.z); TRI__PUSH(mn.x, mn.y, mn.z); /* 5, 6 */
+        TRI__PUSH(mn.x, mn.y, mn.z); TRI__PUSH(mx.x, mn.y, mn.z); /* 6, 7 */
+        TRI__PUSH(mx.x, mn.y, mn.z); TRI__PUSH(mx.x, mx.y, mn.z); /* 7, 4 */
+
+        TRI__PUSH(mx.x, mx.y, mx.z); TRI__PUSH(mx.x, mx.y, mn.z); /* 0, 4 */
+        TRI__PUSH(mn.x, mx.y, mx.z); TRI__PUSH(mn.x, mx.y, mn.z); /* 1, 5 */
+        TRI__PUSH(mn.x, mn.y, mx.z); TRI__PUSH(mn.x, mn.y, mn.z); /* 2, 6 */
+        TRI__PUSH(mx.x, mn.y, mx.z); TRI__PUSH(mx.x, mn.y, mn.z); /* 3, 7 */
+    }
+#undef TRI__PUSH
+    TriBufferGeometry* g = tri_buffer_geometry_new();
+    tri_buffer_geometry_set_attribute(g, "position", tri_buffer_attribute_new(v, count * 24, 3));
+    tri__free(v);
+    tri__free(boxes);
+    return g;
+}
+
+TriLineSegments* tri_octree_helper_new(TriOctree* octree, uint32_t color) {
+    TriLineBasicMaterial* material = tri_line_basic_material_new();
+    material->color = tri_color_hex(color);
+    material->toneMapped = false;
+    return tri_line_segments_new(tri__octree_helper_geometry(octree), material);
+}
+
+void tri_octree_helper_update(TriLineSegments* helper, TriOctree* octree) {
+    tri_buffer_geometry_dispose(helper->geometry);
+    helper->geometry = tri__octree_helper_geometry(octree);
+}
+
+void tri_octree_helper_dispose(TriLineSegments* helper) {
+    tri_buffer_geometry_dispose(helper->geometry);
+    tri_material_dispose(helper->material);
+    helper->geometry = NULL;
+    helper->material = NULL;
+}

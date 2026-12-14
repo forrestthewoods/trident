@@ -27,6 +27,13 @@ TriVector3 tri_vec3_cross(TriVector3 a, TriVector3 b) {
 float tri_vec3_length_sq(TriVector3 v) { return v.x * v.x + v.y * v.y + v.z * v.z; }
 float tri_vec3_length(TriVector3 v) { return sqrtf(tri_vec3_length_sq(v)); }
 float tri_vec3_distance_to(TriVector3 a, TriVector3 b) { return tri_vec3_length(tri_vec3_sub(a, b)); }
+float tri_vec3_distance_to_squared(TriVector3 a, TriVector3 b) {
+    float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+    return dx * dx + dy * dy + dz * dz;
+}
+TriVector3 tri_vec3_add_scaled_vector(TriVector3 v, TriVector3 a, float s) {
+    return tri_vec3(v.x + a.x * s, v.y + a.y * s, v.z + a.z * s);
+}
 
 TriVector3 tri_vec3_normalize(TriVector3 v) {
     float len = tri_vec3_length(v);

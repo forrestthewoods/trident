@@ -73,6 +73,12 @@ double tri__now_ms(void) {
     return stm_ms(stm_now());
 }
 
+double tri_performance_now(void) {
+    if (tri__app.fixedStepMs > 0) return tri__app.fixedStepMs * tri__app.frameCount;
+    if (!tri__app.running) return tri__now_ms();
+    return stm_ms(stm_since(tri__app.startTicks));
+}
+
 void tri__app_show_stats(float fps, float ms) {
     if (!tri__app.running) return;
     char title[200];

@@ -102,6 +102,8 @@ TriVector3 tri_vec3_cross(TriVector3 a, TriVector3 b);
 float      tri_vec3_length(TriVector3 v);
 float      tri_vec3_length_sq(TriVector3 v);
 float      tri_vec3_distance_to(TriVector3 a, TriVector3 b);
+float      tri_vec3_distance_to_squared(TriVector3 a, TriVector3 b);
+TriVector3 tri_vec3_add_scaled_vector(TriVector3 v, TriVector3 a, float s); /* v + a * s */
 TriVector3 tri_vec3_normalize(TriVector3 v);
 TriVector3 tri_vec3_lerp(TriVector3 a, TriVector3 b, float t);
 TriVector3 tri_vec3_apply_matrix4(TriVector3 v, const TriMatrix4* m);    /* with perspective divide */
@@ -1118,6 +1120,9 @@ int   tri_window_inner_height(void);
 float tri_window_device_pixel_ratio(void);
 /* window.addEventListener('resize', cb). */
 void  tri_window_add_resize_listener(TriEventCallback callback, void* user);
+/* performance.now(): milliseconds since the app started (the fixed test clock when
+   TRI_FIXED_TIMESTEP_MS / ?fixedStep is set). */
+double tri_performance_now(void);
 /* Quit the app (desktop). */
 void  tri_window_close(void);
 
@@ -1194,6 +1199,11 @@ TriOctreeRayResult tri_octree_ray_intersect(TriOctree* octree, TriVector3 origin
 bool               tri_octree_get_triangle(const TriOctree* octree, int index, TriVector3* a, TriVector3* b, TriVector3* c);
 /* every sub-tree box, depth first (for an OctreeHelper); returns the total count */
 int                tri_octree_get_boxes(const TriOctree* octree, TriBox3* boxes, int max);
+/* OctreeHelper (examples/jsm/helpers/OctreeHelper.js): LineSegments outlining every octree box.
+   new OctreeHelper(octree, color = 0xffff00). update() rebuilds it after the octree changes. */
+TriLineSegments*   tri_octree_helper_new(TriOctree* octree, uint32_t color);
+void               tri_octree_helper_update(TriLineSegments* helper, TriOctree* octree);
+void               tri_octree_helper_dispose(TriLineSegments* helper);  /* geometry and material */
 void               tri_octree_clear(TriOctree* octree);
 void               tri_octree_dispose(TriOctree* octree);
 

@@ -70,6 +70,7 @@ Next: GPGPU (milestone demo 6), then the roadmap to the Afterlight demo.
 | [instancing_performance](examples/instancing_performance/main.c) | [webgl_instancing_performance](https://threejs.org/examples/#webgl_instancing_performance) | keys 1/2/3 switch method, +/- change the count (the original uses lil-gui) |
 | [shadowmap_viewer](examples/shadowmap_viewer/main.c) | [webgl_shadowmap_viewer](https://threejs.org/examples/#webgl_shadowmap_viewer) | light name labels are not drawn |
 | [shadowmap_vsm](examples/shadowmap_vsm/main.c) | [webgl_shadowmap_vsm](https://threejs.org/examples/#webgl_shadowmap_vsm) | no lil-gui; keys 1 / 2 cycle radius and blur samples |
+| [games_fps](examples/games_fps/main.c) | [games_fps](https://threejs.org/examples/#games_fps) | no lil-gui; O toggles the OctreeHelper |
 | [loader_gltf](examples/loader_gltf/main.c) | [webgl_loader_gltf](https://threejs.org/examples/#webgl_loader_gltf) | `[` / `]` change backgroundBlurriness (the original uses lil-gui); loads synchronously |
 | [animation_skinning_blending](examples/animation_skinning_blending/main.c) | [webgl_animation_skinning_blending](https://threejs.org/examples/#webgl_animation_skinning_blending) | keys 1-4 cross-fade, K skeleton, P pause, N step, +/- speed (the original uses lil-gui) |
 | [postprocessing_unreal_bloom](examples/postprocessing_unreal_bloom/main.c) | [webgl_postprocessing_unreal_bloom](https://threejs.org/examples/#webgl_postprocessing_unreal_bloom) | T/G threshold, S/X strength, R/F radius, E/D exposure (the original uses lil-gui) |
