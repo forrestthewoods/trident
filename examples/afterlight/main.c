@@ -922,7 +922,7 @@ static void build_post(void) {
     post_set_vec3("wetMax0", tri_vec3(5.5f, 0.12f, 17.5f));
     tri_shader_material_set_vec4(postMaterial, "wetMin1", tri_vec4(-11.5f, -2.95f, -12.5f, 0.9f * wetK));
     post_set_vec3("wetMax1", tri_vec3(-1.5f, -0.3f, 12.5f));
-    float knob[12] = { 0.0024f, 30.0f, 0.10f, 0.006f, 0.55f, 0.012f, 0.035f, 1.0f, 1.0f, 0.15f, 1.1f, 1.0f };
+    float knob[12] = { 0.0016f, 30.0f, 0.10f, 0.006f, 0.55f, 0.012f, 0.035f, 1.0f, 1.0f, 0.4f, 1.1f, 1.0f };
     const char* names[12] = { "density", "maxDistance", "distortion", "fringe", "vignette", "flare", "grain", "shafts", "reflections",
                               "contrast", "saturation", "frame" };
     for (int i = 0; i < 12; i++) {
@@ -1126,7 +1126,7 @@ int main(void) {
     /* Afterlight keeps a fixed exposure; auto exposure (fx=1) is there for testing */
     if (!usePost) tri_renderer_set_effects(renderer, effects, fx ? atoi(fx) : 0);
     else build_post();
-    renderer->toneMappingExposure = usePost ? 2.0f : 4.0f;
+    renderer->toneMappingExposure = usePost ? 2.7f : 4.0f;
     const char* expParam = tri_url_search_param("exp");
     if (expParam) renderer->toneMappingExposure = (float)atof(expParam);
     const char* keyParam = tri_url_search_param("key");
