@@ -26,6 +26,7 @@
 #define PI 3.14159265358979323846f
 #define GRAVITY 30.0f
 #define STEPS_PER_FRAME 5
+#define SUN_INTENSITY 15.8f
 
 typedef enum Mode { MODE_TITLE, MODE_PLAYING, MODE_PAUSED } Mode;
 
@@ -48,7 +49,7 @@ static TriVector3 playerVelocity;
 static bool playerOnFloor;
 static double titleTime;
 static float exposureEV = 0;
-static float sunStrength = 0.35f;
+static float sunStrength = 1.0f;
 static bool resumeHovered;
 
 /* -------------------------------------------------------------------------- */
@@ -372,8 +373,7 @@ static void build_level(TriTexture* lightMap) {
         m->normalScale = tri_vec2(s->normalScale, s->normalScale);
         m->roughness = s->roughness;
         m->lightMap = lightMap;
-        /* the atlas is stored about 3x darker than our sun's scale; 3 matches the sunlit patches */
-        m->lightMapIntensity = LIGHTMAP_SCALE * PI * 3.0f;
+        m->lightMapIntensity = LIGHTMAP_SCALE * PI * 2.0f;
         m->side = TRI_DOUBLE_SIDE;
         if (i == S_IRON) m->metalness = 0.3f;
         s->material = m;
@@ -390,25 +390,10 @@ static void build_level(TriTexture* lightMap) {
     }
 }
 
-/* The water: a clear sheet over the basin. */
-static void build_water(void) {
-    TriMeshStandardMaterial* water = tri_mesh_standard_material_new();
-    water->color = tri_color_hex(0x1f5a63);
-    water->roughness = 0.05f;
-    water->metalness = 0.0f;
-    water->transparent = true;
-    water->opacity = 0.62f;
-    water->depthWrite = false;
-    TriMesh* w = tri_mesh_new(tri_plane_geometry_new(8.6f, 24.6f, 1, 1), water);
-    w->rotation.x = -PI / 2;
-    w->position = tri_vec3(-4.5f, -0.32f, 0);
-    w->receiveShadow = true;
-    tri_object3d_add(scene, w);
-}
-
 static void build_lights(void) {
     /* the low evening sun, through the west windows */
-    sun = tri_directional_light_new(0xffc98a, 6.5f * sunStrength);
+    /* Afterlight's sun radiance is (15.8, 8.29, 3.48): color (1, .525, .22) at intensity 15.8 */
+    sun = tri_directional_light_new(0xff8638, SUN_INTENSITY * sunStrength);
     TriVector3 dir = tri_vec3_normalize(tri_vec3(-0.873f, 0.29f, -0.405f));
     sun->position = tri_vec3_multiply_scalar(dir, 40.0f);
     sun->castShadow = true;
@@ -536,7 +521,7 @@ static void draw_ui(void) {
         tri_ui_rect(px, py, pw, ph, 18, 0x11161c, 0.88f);
         tri_ui_text(px + 24, py + 20, 26, 0xf4efe6, 1, "Paused");
         float y = py + 72, rowH = 44, rw = pw - 32;
-        if (tri_ui_slider("Sun", &sunStrength, 0, 2, px + 16, y, rw, rowH)) sun->intensity = 6.5f * sunStrength;
+        if (tri_ui_slider("Sun", &sunStrength, 0, 2, px + 16, y, rw, rowH)) sun->intensity = SUN_INTENSITY * sunStrength;
         y += rowH + 4;
         if (tri_ui_slider("Exposure (EV)", &exposureEV, -2, 2, px + 16, y, rw, rowH)) autoExposure->compensation = exposureEV;
         y += rowH + 20;
@@ -635,14 +620,13 @@ int main(void) {
     TriTexture* lightMap = NULL;
     if (load_charts() && (lightMap = load_light_map())) {
         build_level(lightMap);
-        build_water();
     } else {
         contentMissing = true;
         fprintf(stderr, "%s\n", "afterlight: content missing, run tools/afterlight/fetch_content.py");
     }
     build_lights();
     const char* sunParam = tri_url_search_param("sun");
-    if (sunParam) { sunStrength = (float)atof(sunParam); sun->intensity = 6.5f * sunStrength; }
+    if (sunParam) { sunStrength = (float)atof(sunParam); sun->intensity = SUN_INTENSITY * sunStrength; }
     const char* lmParam = tri_url_search_param("lm");
     if (lmParam) for (int i = 0; i < S_COUNT; i++) if (surfaces[i].material) surfaces[i].material->lightMapIntensity *= (float)atof(lmParam);
 
@@ -651,7 +635,7 @@ int main(void) {
     bloom = tri_unreal_bloom_pass_new(tri_vec2((float)tri_window_inner_width(), (float)tri_window_inner_height()), 0.08f, 0.3f, 2.5f);
     void* effects[2] = { autoExposure, bloom };
     const char* fx = tri_url_search_param("fx");   /* fx=0: no effects, fx=1: exposure only */
-    tri_renderer_set_effects(renderer, effects, fx ? atoi(fx) : 2);
+    tri_renderer_set_effects(renderer, effects, fx ? atoi(fx) : 1);   /* bloom veils the hall: off by default */
 
     worldOctree = tri_octree_new();
     tri_octree_from_graph_node(worldOctree, level);
