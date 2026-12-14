@@ -826,11 +826,13 @@ static void on_resize(void* user) {
     tri_renderer_set_size(renderer, tri_window_inner_width(), tri_window_inner_height());
 }
 
+#define MAX_PIXEL_RATIO 1.5f
 static void post_set_vec2(const char* name, TriVector2 v);
 static void post_size(void) {
     int w, h;
     tri_renderer_get_size(renderer, &w, &h);
-    float pr = tri_renderer_get_pixel_ratio(renderer);
+    /* the scene and effects render at most at 1.5x (phones report 3x); the final pass scales up */
+    float pr = fminf(tri_renderer_get_pixel_ratio(renderer), MAX_PIXEL_RATIO);
     int pw = (int)(w * pr), ph = (int)(h * pr);
     if (pw < 1) pw = 1;
     if (ph < 1) ph = 1;
@@ -1082,7 +1084,7 @@ int main(void) {
     renderer = tri_renderer_new(&(TriRendererParameters){ .antialias = !(usePost && useTaa),
                                                          .outputBufferType = usePost ? TRI_UNSIGNED_BYTE_TYPE : TRI_HALF_FLOAT_TYPE });
     /* phones: cap the pixel ratio, the scene is fill-rate heavy */
-    tri_renderer_set_pixel_ratio(renderer, fminf(tri_window_device_pixel_ratio(), 1.5f));
+    tri_renderer_set_pixel_ratio(renderer, fminf(tri_window_device_pixel_ratio(), MAX_PIXEL_RATIO));
     tri_renderer_set_size(renderer, tri_window_inner_width(), tri_window_inner_height());
     tri_renderer_set_title(renderer, "trident: afterlight");
     renderer->shadowMap.enabled = true;
