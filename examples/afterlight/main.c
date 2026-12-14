@@ -869,7 +869,7 @@ static void build_post(void) {
     post_set_vec3("sunDir", dir);
     float k = sunStrength;
     post_set_vec3("sunColor", tri_vec3(15.8f * k, 8.29f * k, 3.48f * k));
-    float haze = 0.35f, wb[3] = { 1.0f, 1.0f, 1.0f };
+    float haze = 0.35f, wb[3] = { 0.88f, 1.0f, 1.15f };
     const char* hz = tri_url_search_param("haze");
     if (hz) haze = (float)atof(hz);
     const char* wbParam = tri_url_search_param("wb");
@@ -886,9 +886,10 @@ static void build_post(void) {
     post_set_vec3("wetMax0", tri_vec3(5.5f, 0.12f, 17.5f));
     tri_shader_material_set_vec4(postMaterial, "wetMin1", tri_vec4(-11.5f, -2.95f, -12.5f, 0.9f * wetK));
     post_set_vec3("wetMax1", tri_vec3(-1.5f, -2.45f, 12.5f));
-    float knob[9] = { 0.0024f, 30.0f, 0.10f, 0.006f, 0.55f, 0.012f, 0.035f, 1.0f, 1.0f };
-    const char* names[9] = { "density", "maxDistance", "distortion", "fringe", "vignette", "flare", "grain", "shafts", "reflections" };
-    for (int i = 0; i < 9; i++) {
+    float knob[11] = { 0.0024f, 30.0f, 0.10f, 0.006f, 0.55f, 0.012f, 0.035f, 1.0f, 1.0f, 0.3f, 1.0f };
+    const char* names[11] = { "density", "maxDistance", "distortion", "fringe", "vignette", "flare", "grain", "shafts", "reflections",
+                              "contrast", "saturation" };
+    for (int i = 0; i < 11; i++) {
         const char* v = tri_url_search_param(names[i]);
         post_set_float(names[i], v ? (float)atof(v) : knob[i]);
     }

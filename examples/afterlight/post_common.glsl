@@ -24,6 +24,8 @@ uniform float shafts;           // 0 turns the march off
 uniform mat4 viewProj;          // projectionMatrix * matrixWorldInverse
 uniform vec2 nearFar;
 uniform float reflections;      // 0 turns wet-floor reflections off
+uniform float contrast;         // display-space S-curve amount
+uniform float saturation;
 uniform vec3 whiteBalance;      // per-channel gain before tone mapping
 uniform vec4 basinMin;          // the drained pool: xyz min corner, w: algae strength
 uniform vec3 basinMax;

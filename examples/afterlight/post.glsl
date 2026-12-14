@@ -96,6 +96,11 @@ void main() {
 	gl_FragColor = vec4( color, 1.0 );
 	#include <tonemapping_fragment>
 	#include <colorspace_fragment>
+	// grade in display space: an S-curve for contrast, then saturation
+	vec3 g = clamp( gl_FragColor.rgb, 0.0, 1.0 );
+	g = mix( g, g * g * ( 3.0 - 2.0 * g ), contrast );
+	float luma = dot( g, vec3( 0.2126, 0.7152, 0.0722 ) );
+	gl_FragColor.rgb = mix( vec3( luma ), g, saturation );
 	float n = fract( sin( dot( gl_FragCoord.xy + fract( time * 7.13 ) * 113.0, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 );
 	gl_FragColor.rgb += ( n - 0.5 ) * grain;
 }
