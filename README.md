@@ -49,6 +49,7 @@ Working and tested against three.js:
 - **Environment**: `scene.environment` / `scene.background` from an equirect texture, PMREMGenerator (r187 GGX VNDF + integration levels), CubeCamera, cube render targets with generated mipmaps, background blurriness/intensity.
 - **Animation**: AnimationMixer, AnimationAction (weights, fades, cross-fades with warping, loop/finished events, LoopOnce/Repeat/PingPong, additive blending), AnimationClip, Vector/Quaternion/Number KeyframeTracks (discrete, linear, glTF cubic spline).
 - **Post-processing**: EffectComposer, RenderPass, ShaderPass, UnrealBloomPass, OutputPass, FullScreenQuad, custom passes (TRI_PASS_FIELDS + methods).
+- **GPGPU**: GPUComputationRenderer (float ping-pong render targets, variables with dependencies, vertex-shader texture reads). Compute programs use `#include <gpucomputation_vertex>`; work that three.js does on the GPU during init runs at the start of the first frame.
 - **Skinning**: Bone, Skeleton (bone texture), SkinnedMesh (GPU skinning, shadows), SkeletonHelper.
 - **Loaders**: GLTFLoader (cgltf: meshes, PBR materials, textures and samplers, node hierarchy, skins, animations), UltraHDRLoader (gain-map JPEG HDR), Box3.
 - **Addons**: OrbitControls (mouse, wheel, touch, damping, autoRotate), Timer, ShadowMapViewer (without the name label), Stats.
@@ -70,6 +71,7 @@ Next: GPGPU (milestone demo 6), then the roadmap to the Afterlight demo.
 | [loader_gltf](examples/loader_gltf/main.c) | [webgl_loader_gltf](https://threejs.org/examples/#webgl_loader_gltf) | `[` / `]` change backgroundBlurriness (the original uses lil-gui); loads synchronously |
 | [animation_skinning_blending](examples/animation_skinning_blending/main.c) | [webgl_animation_skinning_blending](https://threejs.org/examples/#webgl_animation_skinning_blending) | keys 1-4 cross-fade, K skeleton, P pause, N step, +/- speed (the original uses lil-gui) |
 | [postprocessing_unreal_bloom](examples/postprocessing_unreal_bloom/main.c) | [webgl_postprocessing_unreal_bloom](https://threejs.org/examples/#webgl_postprocessing_unreal_bloom) | T/G threshold, S/X strength, R/F radius, E/D exposure (the original uses lil-gui) |
+| [gpgpu_birds](examples/gpgpu_birds/main.c) | [webgl_gpgpu_birds](https://threejs.org/examples/#webgl_gpgpu_birds) | pointer scares the flock; Q/A separation, W/S alignment, E/D cohesion (the original uses lil-gui) |
 
 Assets live in `assets/` at the same paths as in three.js's `examples/` folder, and each example
 lists the ones it needs in `examples/<name>/assets.txt` (embedded in web builds, copied next to
@@ -151,6 +153,7 @@ The generated headers are committed, so you only need it after editing a shader.
 | `new THREE.SkeletonHelper(model)` | `tri_skeleton_helper_new(model)` |
 | `composer = new EffectComposer(renderer)`; `composer.addPass(new RenderPass(scene, camera))` | `composer = tri_effect_composer_new(renderer, NULL)`; `tri_effect_composer_add_pass(composer, tri_render_pass_new(scene, camera))` |
 | `new UnrealBloomPass(new THREE.Vector2(w, h), 1.5, 0.4, 0.85)`, `new OutputPass()` | `tri_unreal_bloom_pass_new(tri_vec2(w, h), 1.5f, 0.4f, 0.85f)`, `tri_output_pass_new()` |
+| `gpu = new GPUComputationRenderer(32, 32, renderer)`; `v = gpu.addVariable('texturePosition', shaderText, tex)` | `gpu = tri_gpu_computation_renderer_new(32, 32, renderer)`; `v = tri_gpu_computation_renderer_add_variable(gpu, "texturePosition", &tri_shader_my_program, tex)` (shader compiled ahead of time; declare the dependency samplers and `resolution` yourself) |
 | `composer.render()` | `tri_effect_composer_render(composer, delta)` |
 | `new THREE.CubeCamera(near, far, rt)`; `cubeCamera.update(renderer, scene)` | `tri_cube_camera_new(near, far, rt)`; `tri_cube_camera_update(cam, renderer, scene)` |
 

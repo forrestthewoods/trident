@@ -111,6 +111,8 @@ typedef struct TriRendererInternal {
     void*                loopUser;
 
     bool       gfxReady;
+    struct { void (*fn)(void*); void* user; } deferred[TRI_MAX_DEFERRED];
+    int        deferredCount;
     TriProgram programs[TRI_PROGRAM_COUNT + 1];
     int        programCount;
     struct { TriPipelineKey key; sg_pipeline pipeline; } pipelines[TRI_MAX_PIPELINES];
@@ -2033,6 +2035,29 @@ void tri_renderer_render(TriRenderer* r, void* sceneArg, void* cameraArg) {
 /* Animation loop                                                              */
 /* -------------------------------------------------------------------------- */
 
+/* three.js code renders during init (GPUComputationRenderer.init, for one); trident has no
+   GPU before the animation loop starts, so such work runs at the start of the first frame. */
+bool tri__renderer_defer(TriRenderer* r, void (*fn)(void* user), void* user) {
+    TriRendererInternal* in = TRI_R(r);
+    if (in->gfxReady) return false;
+    if (in->deferredCount >= TRI_MAX_DEFERRED) {
+        TRI_LOG_ERROR("too much GPU work queued before the animation loop (max %d)", TRI_MAX_DEFERRED);
+        return true;
+    }
+    in->deferred[in->deferredCount].fn = fn;
+    in->deferred[in->deferredCount].user = user;
+    in->deferredCount++;
+    return true;
+}
+
+void tri__renderer_cancel_deferred(TriRenderer* r, void* user) {
+    TriRendererInternal* in = TRI_R(r);
+    int n = 0;
+    for (int i = 0; i < in->deferredCount; i++)
+        if (in->deferred[i].user != user) in->deferred[n++] = in->deferred[i];
+    in->deferredCount = n;
+}
+
 static void tri__renderer_frame(double timeMs) {
     TriRenderer* r = tri__renderer;
     TriRendererInternal* in = TRI_R(r);
@@ -2041,6 +2066,9 @@ static void tri__renderer_frame(double timeMs) {
     in->openTarget = NULL;
     in->info.calls = 0;
     in->info.triangles = 0;
+    /* GPU work that ported init code asked for before the loop started */
+    for (int i = 0; i < in->deferredCount; i++) in->deferred[i].fn(in->deferred[i].user);
+    in->deferredCount = 0;
     if (in->loop) in->loop(timeMs, in->loopUser);
     if (in->openPass == 2) tri__end_pass(in);
     if (!in->screenPassDone) {

@@ -1,5 +1,7 @@
 /* tri_material.c -- materials. Defaults match three.js. */
 #include "tri_internal.h"
+#include <stdio.h>
+#include <string.h>
 
 TriMaterial* tri__as_material(void* material, const char* func) {
     if (!material || ((TriMaterial*)material)->_magic != TRI_MAGIC_MATERIAL) {
@@ -120,6 +122,20 @@ TriShaderMaterial* tri_shader_material_new(const TriShaderSource* shader) {
     return m;
 }
 
+/* Warn once per (shader, name): a missing uniform is usually set every frame. */
+static bool tri__shader_warn_once(const TriShaderSource* shader, const char* name) {
+    static struct { const TriShaderSource* shader; char name[48]; } seen[64];
+    static int count;
+    for (int i = 0; i < count; i++)
+        if (seen[i].shader == shader && strncmp(seen[i].name, name, sizeof(seen[i].name) - 1) == 0) return false;
+    if (count < 64) {
+        seen[count].shader = shader;
+        snprintf(seen[count].name, sizeof(seen[count].name), "%s", name);
+        count++;
+    }
+    return true;
+}
+
 /* Calls fn for every uniform named `name` (a name can be in both stages). */
 static bool tri__shader_uniform_write(TriShaderMaterial* m, const char* name, const char* func, int expectType,
                                       const float* values, int floats) {
@@ -146,7 +162,8 @@ static bool tri__shader_uniform_write(TriShaderMaterial* m, const char* name, co
             memcpy(dst, values, sizeof(float) * (size_t)floats);
         }
     }
-    if (!found) TRI_LOG_WARN("%s: shader '%s' has no uniform '%s'", func, m->shader->name, name);
+    if (!found && tri__shader_warn_once(m->shader, name))
+        TRI_LOG_WARN("%s: shader '%s' has no uniform '%s'", func, m->shader->name, name);
     return found;
 }
 
@@ -212,7 +229,8 @@ bool tri_shader_material_set_texture(TriShaderMaterial* m, const char* name, Tri
             found = true;
         }
     }
-    if (!found) TRI_LOG_WARN("tri_shader_material_set_texture: shader '%s' has no texture '%s'", m->shader->name, name);
+    if (!found && tri__shader_warn_once(m->shader, name))
+        TRI_LOG_WARN("tri_shader_material_set_texture: shader '%s' has no texture '%s'", m->shader->name, name);
     return found;
 }
 

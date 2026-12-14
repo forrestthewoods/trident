@@ -16,7 +16,7 @@ const { chromium } = require('playwright');
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const WEB = join(ROOT, 'build', 'web');
-const STOP_FRAME = 90;
+const STOP_FRAME = Number(process.env.TRI_STOP_FRAME || 90);
 const QUERY = `?fixedStep=16.6667&stopFrame=${STOP_FRAME}`;
 const MAX_MEAN_DIFF = 1.5;      // mean absolute difference per channel (0-255)
 const MAX_BAD_PIXELS = 0.01;    // fraction of pixels with a channel off by more than 24
@@ -88,7 +88,8 @@ async function diff(a, b) {
 }
 
 let failed = 0;
-const examples = readdirSync(join(ROOT, 'examples'));
+const ONLY = process.env.TRI_ONLY ? process.env.TRI_ONLY.split(',') : null;  // e.g. TRI_ONLY=gpgpu_birds
+const examples = readdirSync(join(ROOT, 'examples')).filter((n) => !ONLY || ONLY.includes(n));
 for (const name of examples) {
   const trident = await render(`${base}/${name}.html${QUERY}`);
   if (SHOTS) writeFileSync(join(SHOTS, `${name}-trident.png`), trident.png);

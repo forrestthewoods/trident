@@ -38,6 +38,11 @@ void tri__renderer_release_texture(TriTexture* texture);
 void tri__renderer_release_render_target(TriRenderTarget* target);
 /* Environment caches (tri_environment.c): cube / PMREM render targets made from a texture. */
 void tri__environment_release(TriTexture* texture);
+#define TRI_MAX_DEFERRED 32
+/* Queues fn to run at the start of the first frame when the GPU isn't up yet; returns
+   false (and does nothing) when it is, so the caller runs the work now. */
+bool tri__renderer_defer(TriRenderer* r, void (*fn)(void* user), void* user);
+void tri__renderer_cancel_deferred(TriRenderer* r, void* user);
 void tri__renderer_release_skeleton(TriSkeleton* skeleton);
 float tri__tone_mapping_id(TriToneMapping toneMapping);
 void* tri__object_new(size_t size, TriObjectType objectType, const char* type);

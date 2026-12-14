@@ -1369,6 +1369,71 @@ void tri_effect_composer_set_size(TriEffectComposer* composer, int width, int he
 void tri_effect_composer_set_pixel_ratio(TriEffectComposer* composer, float pixelRatio);
 void tri_effect_composer_dispose(TriEffectComposer* composer);
 
+/* -------------------------------------------------------------------------- */
+/*  GPUComputationRenderer (examples/jsm/misc)                                 */
+/* -------------------------------------------------------------------------- */
+
+/* Ping-pong render targets of sizeX x sizeY RGBA texels, one pair per variable, each
+   updated by a fragment shader. Differences from three.js, because shaders are compiled
+   ahead of time:
+   - Write each compute program in a .glsl file for tools/compile_shader_material.py with
+     `#include <gpucomputation_vertex>` as its @vertex body.
+   - three.js adds `#define resolution vec2( sizeX, sizeY )` at runtime. Either write that
+     #define in the shader yourself, or declare `uniform vec2 resolution;`, which
+     createShaderMaterial sets.
+   - three.js prepends `uniform sampler2D <dependency>;` for every dependency; declare
+     those samplers in the shader yourself.
+   variable.material.uniforms.x.value = v   ->   tri_shader_material_set_float(variable->material, "x", v) */
+#define TRI_GPU_COMPUTATION_MAX_DEPENDENCIES 8
+
+typedef struct TriGPUComputationVariable {
+    char                 name[64];
+    TriTexture*          initialValueTexture;
+    TriShaderMaterial*   material;
+    struct TriGPUComputationVariable* dependencies[TRI_GPU_COMPUTATION_MAX_DEPENDENCIES];
+    int                  dependencyCount;   /* -1 = null (none set) */
+    TriRenderTarget*     renderTargets[2];
+    TriWrapping          wrapS, wrapT;          /* 0 = ClampToEdge */
+    TriTextureFilter     minFilter, magFilter;  /* default Nearest */
+} TriGPUComputationVariable;
+
+typedef struct TriGPUComputationRenderer {
+    TriGPUComputationVariable** variables;
+    int                  variableCount;
+    int                  currentTextureIndex;
+    int                  sizeX, sizeY;
+    TriRenderer*         _renderer;
+    TriTextureDataType   _dataType;            /* default FLOAT */
+    TriShaderMaterial*   _passThruShader;
+    TriFullScreenQuad*   _quad;
+} TriGPUComputationRenderer;
+
+TriGPUComputationRenderer* tri_gpu_computation_renderer_new(int sizeX, int sizeY, TriRenderer* renderer);
+void tri_gpu_computation_renderer_set_data_type(TriGPUComputationRenderer* gpu, TriTextureDataType type);
+/* The renderer takes ownership of initialValueTexture and frees it in dispose, like three.js. */
+TriGPUComputationVariable* tri_gpu_computation_renderer_add_variable(TriGPUComputationRenderer* gpu, const char* variableName,
+                                                                     const TriShaderSource* computeFragmentShader,
+                                                                     TriTexture* initialValueTexture);
+void tri_gpu_computation_renderer_set_variable_dependencies(TriGPUComputationRenderer* gpu, TriGPUComputationVariable* variable,
+                                                            TriGPUComputationVariable** dependencies, int count);
+/* Returns NULL on success, or an error message. */
+const char* tri_gpu_computation_renderer_init(TriGPUComputationRenderer* gpu);
+void tri_gpu_computation_renderer_compute(TriGPUComputationRenderer* gpu);
+TriRenderTarget* tri_gpu_computation_renderer_get_current_render_target(const TriGPUComputationRenderer* gpu, const TriGPUComputationVariable* variable);
+TriRenderTarget* tri_gpu_computation_renderer_get_alternate_render_target(const TriGPUComputationRenderer* gpu, const TriGPUComputationVariable* variable);
+void tri_gpu_computation_renderer_dispose(TriGPUComputationRenderer* gpu);  /* also frees gpu */
+/* Lower-level helpers, as in three.js */
+void tri_gpu_computation_renderer_add_resolution_define(TriGPUComputationRenderer* gpu, TriShaderMaterial* material);
+TriShaderMaterial* tri_gpu_computation_renderer_create_shader_material(TriGPUComputationRenderer* gpu, const TriShaderSource* computeFragmentShader);
+/* sizes of 0 mean sizeX / sizeY; wrap / filter of 0 mean ClampToEdge / Nearest */
+TriRenderTarget* tri_gpu_computation_renderer_create_render_target(TriGPUComputationRenderer* gpu, int sizeXTexture, int sizeYTexture,
+                                                                   TriWrapping wrapS, TriWrapping wrapT,
+                                                                   TriTextureFilter minFilter, TriTextureFilter magFilter);
+/* A zeroed sizeX x sizeY RGBA FLOAT DataTexture; fill texture->image.data (float*). */
+TriTexture* tri_gpu_computation_renderer_create_texture(TriGPUComputationRenderer* gpu);
+void tri_gpu_computation_renderer_render_texture(TriGPUComputationRenderer* gpu, TriTexture* input, TriRenderTarget* output);
+void tri_gpu_computation_renderer_do_render_target(TriGPUComputationRenderer* gpu, TriShaderMaterial* material, TriRenderTarget* output);
+
 /* Stats (stats.js): shows FPS in the page (web) or the window title (desktop). */
 typedef struct TriStats TriStats;
 TriStats* tri_stats_new(void);

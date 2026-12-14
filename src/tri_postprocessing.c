@@ -357,7 +357,7 @@ TriUnrealBloomPass* tri_unreal_bloom_pass_new(TriVector2 resolution, float stren
     /* composite material */
     s->compositeMaterial = tri_shader_material_new(&tri_shader_bloom_composite);
     for (int i = 0; i < 5; i++) {
-        char name[16];
+        char name[32];
         snprintf(name, sizeof(name), "blurTexture%d", i + 1);
         tri_shader_material_set_texture(s->compositeMaterial, name, s->renderTargetsVertical[i]->texture);
     }
