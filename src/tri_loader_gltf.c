@@ -14,7 +14,45 @@ typedef struct TriGLTFBuilder {
     TriTexture** textureCache;    /* 2 per texture */
     /* geometry per (mesh, primitive) */
     TriBufferGeometry*** geometries;
+    TriObject3D** nodes;          /* per glTF node, once built */
+    char**        nodeNames;      /* createUniqueName() result per node (NULL = no name) */
+    bool*         isBone;         /* node is a skin joint */
+    bool*         meshSkinned;    /* mesh is used by a node with a skin */
+    TriSkeleton** skeletons;      /* per skin */
+    /* createUniqueName(): names used so far and their counters */
+    char**        usedNames; int* usedCounts; int usedCount, usedCap;
 } TriGLTFBuilder;
+
+/* GLTFParser.createUniqueName: sanitized, with _1, _2... for repeats. Returns a malloc'd string. */
+static char* tri__gltf_unique_name(TriGLTFBuilder* b, const char* original) {
+    char name[64];
+    snprintf(name, sizeof(name), "%s", original ? original : "");
+    tri_property_binding_sanitize_node_name(name);
+    for (int i = 0; i < b->usedCount; i++) {
+        if (strcmp(b->usedNames[i], name) == 0) {
+            char out[80];
+            snprintf(out, sizeof(out), "%s_%d", name, ++b->usedCounts[i]);
+            char* r = (char*)malloc(strlen(out) + 1);
+            if (!r) abort();
+            strcpy(r, out);
+            return r;
+        }
+    }
+    if (b->usedCount == b->usedCap) {
+        b->usedCap = b->usedCap ? b->usedCap * 2 : 64;
+        b->usedNames = (char**)realloc(b->usedNames, sizeof(char*) * (size_t)b->usedCap);
+        b->usedCounts = (int*)realloc(b->usedCounts, sizeof(int) * (size_t)b->usedCap);
+        if (!b->usedNames || !b->usedCounts) abort();
+    }
+    char* stored = (char*)malloc(strlen(name) + 1);
+    char* r = (char*)malloc(strlen(name) + 1);
+    if (!stored || !r) abort();
+    strcpy(stored, name);
+    strcpy(r, name);
+    b->usedNames[b->usedCount] = stored;
+    b->usedCounts[b->usedCount++] = 0;
+    return r;
+}
 
 static void tri__gltf_push(void*** arr, int* count, void* item) {
     *arr = (void**)realloc(*arr, sizeof(void*) * (size_t)(*count + 1));
@@ -232,7 +270,17 @@ static TriObject3D* tri__gltf_mesh(TriGLTFBuilder* b, const cgltf_mesh* gmesh) {
             tri__gltf_push((void***)&b->out->_materials, &b->out->_materialCount, m);
             material = m;
         }
-        TriMesh* mesh = tri_mesh_new(geometry, material);
+        TriMesh* mesh;
+        bool skinAttrs = tri_buffer_geometry_get_attribute(geometry, "skinIndex") && tri_buffer_geometry_get_attribute(geometry, "skinWeight");
+        if (b->meshSkinned[meshIndex] && !skinAttrs)
+            TRI_LOG_WARN("GLTFLoader: Missing skinIndex or skinWeight attributes. Skinning disabled.");
+        if (b->meshSkinned[meshIndex] && skinAttrs) {
+            mesh = (TriMesh*)tri_skinned_mesh_new(geometry, material);
+            /* normalize skin weights to fix malformed assets (three.js #15319) */
+            tri_skinned_mesh_normalize_skin_weights((TriSkinnedMesh*)mesh);
+        } else {
+            mesh = tri_mesh_new(geometry, material);
+        }
         if (gmesh->name) {
             if (gmesh->primitives_count > 1) {
                 char nm[64];
@@ -251,12 +299,39 @@ static TriObject3D* tri__gltf_mesh(TriGLTFBuilder* b, const cgltf_mesh* gmesh) {
     return (TriObject3D*)group;
 }
 
-/* GLTFLoader.loadNode / buildNodeHierarchy */
+/* names are reserved the way three.js's loader does it: a node before its children, then
+   skin joints that are not in the tree yet */
+static void tri__gltf_reserve_names(TriGLTFBuilder* b, const cgltf_node* node) {
+    size_t index = (size_t)(node - b->data->nodes);
+    if (b->nodeNames[index] || !node->name) {
+        /* already named (or unnamed) */
+    } else {
+        b->nodeNames[index] = tri__gltf_unique_name(b, node->name);
+    }
+    for (cgltf_size i = 0; i < node->children_count; i++) tri__gltf_reserve_names(b, node->children[i]);
+    if (node->skin)
+        for (cgltf_size j = 0; j < node->skin->joints_count; j++) {
+            size_t ji = (size_t)(node->skin->joints[j] - b->data->nodes);
+            if (!b->nodeNames[ji] && node->skin->joints[j]->name) b->nodeNames[ji] = tri__gltf_unique_name(b, node->skin->joints[j]->name);
+        }
+}
+
+/* GLTFLoader._loadNodeShallow / loadNode */
 static TriObject3D* tri__gltf_node(TriGLTFBuilder* b, const cgltf_node* node) {
-    TriObject3D* o = node->mesh ? tri__gltf_mesh(b, node->mesh) : (TriObject3D*)tri_object3d_new();
+    size_t index = (size_t)(node - b->data->nodes);
+    if (b->nodes[index]) return b->nodes[index];
+    TriObject3D* meshObj = node->mesh ? tri__gltf_mesh(b, node->mesh) : NULL;
+    TriObject3D* o;
+    if (b->isBone[index]) {
+        o = (TriObject3D*)tri_bone_new();
+        if (meshObj) tri_object3d_add(o, meshObj);
+    } else {
+        o = meshObj ? meshObj : (TriObject3D*)tri_object3d_new();
+    }
+    b->nodes[index] = o;
     if (node->camera) TRI_LOG_WARN("GLTFLoader: cameras are not loaded yet");
-    if (node->name) tri_object3d_set_name(o, node->name);
-    else if (node->mesh && node->mesh->name) tri_object3d_set_name(o, node->mesh->name);
+    if (b->nodeNames[index]) tri_object3d_set_name(o, b->nodeNames[index]);
+    else if (node->name) tri_object3d_set_name(o, node->name);
     if (node->has_matrix) {
         TriMatrix4 m;
         memcpy(m.elements, node->matrix, sizeof(float) * 16);
@@ -266,11 +341,87 @@ static TriObject3D* tri__gltf_node(TriGLTFBuilder* b, const cgltf_node* node) {
         if (node->has_rotation) {
             TriQuaternion q = { node->rotation[0], node->rotation[1], node->rotation[2], node->rotation[3] };
             o->quaternion = q;
+            tri__sync_rotation(o);
         }
         if (node->has_scale) o->scale = tri_vec3(node->scale[0], node->scale[1], node->scale[2]);
     }
+    if (node->skin) {
+        /* mesh.bind(skeleton, identity) for every SkinnedMesh of this node (before children) */
+        TriSkeleton* sk = b->skeletons[node->skin - b->data->skins];
+        TriMatrix4 identity = tri_mat4_identity();
+        if (o->objectType == TRI_SKINNED_MESH) tri_skinned_mesh_bind((TriSkinnedMesh*)o, sk, &identity);
+        for (int i = 0; i < o->childrenCount; i++)
+            if (o->children[i]->objectType == TRI_SKINNED_MESH) tri_skinned_mesh_bind((TriSkinnedMesh*)o->children[i], sk, &identity);
+    }
     for (cgltf_size i = 0; i < node->children_count; i++) tri_object3d_add(o, tri__gltf_node(b, node->children[i]));
     return o;
+}
+
+/* GLTFLoader.loadSkin: bones are the joint nodes (built on demand) */
+static TriSkeleton* tri__gltf_skin(TriGLTFBuilder* b, const cgltf_skin* skin) {
+    int n = (int)skin->joints_count;
+    TriBone** bones = (TriBone**)tri__alloc(sizeof(TriBone*) * (size_t)(n + 1));
+    TriMatrix4* inverses = (TriMatrix4*)tri__alloc(sizeof(TriMatrix4) * (size_t)(n + 1));
+    int count = 0;
+    for (int i = 0; i < n; i++) {
+        TriObject3D* joint = tri__gltf_node(b, skin->joints[i]);
+        if (!joint) continue;
+        bones[count] = (TriBone*)joint;
+        inverses[count] = tri_mat4_identity();
+        if (skin->inverse_bind_matrices) cgltf_accessor_read_float(skin->inverse_bind_matrices, (cgltf_size)i, inverses[count].elements, 16);
+        count++;
+    }
+    TriSkeleton* sk = tri_skeleton_new(bones, count, inverses);
+    tri__free(bones);
+    tri__free(inverses);
+    return sk;
+}
+
+/* GLTFLoader.loadAnimation / _createAnimationTracks */
+static TriAnimationClip* tri__gltf_animation(TriGLTFBuilder* b, const cgltf_animation* anim, int animIndex) {
+    char name[64];
+    if (anim->name) snprintf(name, sizeof(name), "%s", anim->name);
+    else snprintf(name, sizeof(name), "animation_%d", animIndex);
+    TriKeyframeTrack** tracks = (TriKeyframeTrack**)tri__alloc(sizeof(TriKeyframeTrack*) * (anim->channels_count + 1));
+    int trackCount = 0;
+    for (cgltf_size c = 0; c < anim->channels_count; c++) {
+        const cgltf_animation_channel* ch = &anim->channels[c];
+        if (!ch->target_node || !ch->sampler) continue;
+        TriObject3D* node = b->nodes[ch->target_node - b->data->nodes];
+        if (!node) continue;
+        tri_object3d_update_matrix(node);
+        const char* path;
+        TriKeyframeTrackType type;
+        switch (ch->target_path) {
+        case cgltf_animation_path_type_translation: path = "position"; type = TRI_VECTOR_KEYFRAME_TRACK; break;
+        case cgltf_animation_path_type_rotation: path = "quaternion"; type = TRI_QUATERNION_KEYFRAME_TRACK; break;
+        case cgltf_animation_path_type_scale: path = "scale"; type = TRI_VECTOR_KEYFRAME_TRACK; break;
+        default:
+            TRI_LOG_WARN_ONCE("GLTFLoader: morph target animation is not supported yet");
+            continue;
+        }
+        const cgltf_accessor* in = ch->sampler->input;
+        const cgltf_accessor* out = ch->sampler->output;
+        int timeCount = (int)in->count;
+        int valueCount = (int)(out->count * cgltf_num_components(out->type));
+        float* times = (float*)tri__alloc(sizeof(float) * (size_t)(timeCount + 1));
+        float* values = (float*)tri__alloc(sizeof(float) * (size_t)(valueCount + 1));
+        cgltf_accessor_unpack_floats(in, times, (cgltf_size)timeCount);
+        cgltf_accessor_unpack_floats(out, values, (cgltf_size)valueCount);
+        char trackName[128];
+        snprintf(trackName, sizeof(trackName), "%s.%s", node->name, path);
+        TriInterpolation interp = ch->sampler->interpolation == cgltf_interpolation_type_step ? TRI_INTERPOLATE_DISCRETE : TRI_INTERPOLATE_LINEAR;
+        TriKeyframeTrack* t = type == TRI_QUATERNION_KEYFRAME_TRACK
+            ? tri_quaternion_keyframe_track_new(trackName, times, timeCount, values, valueCount, interp)
+            : tri_vector_keyframe_track_new(trackName, times, timeCount, values, valueCount, interp);
+        if (t && ch->sampler->interpolation == cgltf_interpolation_type_cubic_spline) t->_gltfCubicSpline = true;
+        if (t) tracks[trackCount++] = t;
+        tri__free(times);
+        tri__free(values);
+    }
+    TriAnimationClip* clip = tri_animation_clip_new(name, -1, tracks, trackCount);
+    tri__free(tracks);
+    return clip;
 }
 
 static char* tri__gltf_dirname(const char* path) {
@@ -346,27 +497,77 @@ TriGLTF* tri_gltf_loader_load(const char* path) {
             tri__gltf_push((void***)&out->_geometries, &out->_geometryCount, b.geometries[m][p]);
         }
     }
-    if (data->skins_count) TRI_LOG_WARN("GLTFLoader: skins are not loaded yet");
-    if (data->animations_count) TRI_LOG_WARN("GLTFLoader: animations are not loaded yet");
+    /* _markDefs: joints are Bones; meshes used by skinned nodes become SkinnedMeshes */
+    b.nodes = (TriObject3D**)tri__alloc(sizeof(TriObject3D*) * (data->nodes_count + 1));
+    b.nodeNames = (char**)tri__alloc(sizeof(char*) * (data->nodes_count + 1));
+    b.isBone = (bool*)tri__alloc(sizeof(bool) * (data->nodes_count + 1));
+    b.meshSkinned = (bool*)tri__alloc(sizeof(bool) * (data->meshes_count + 1));
+    for (cgltf_size i = 0; i < data->skins_count; i++)
+        for (cgltf_size j = 0; j < data->skins[i].joints_count; j++) b.isBone[data->skins[i].joints[j] - data->nodes] = true;
+    for (cgltf_size i = 0; i < data->nodes_count; i++)
+        if (data->nodes[i].mesh && data->nodes[i].skin) b.meshSkinned[data->nodes[i].mesh - data->meshes] = true;
 
     out->sceneCount = (int)data->scenes_count;
     out->scenes = (TriGroup**)tri__alloc(sizeof(TriGroup*) * (data->scenes_count + 1));
-    for (cgltf_size s = 0; s < data->scenes_count; s++) {
-        TriGroup* group = tri_group_new();
-        if (data->scenes[s].name) tri_object3d_set_name(group, data->scenes[s].name);
-        for (cgltf_size n = 0; n < data->scenes[s].nodes_count; n++)
-            tri_object3d_add(group, tri__gltf_node(&b, data->scenes[s].nodes[n]));
-        out->scenes[s] = group;
+    char** sceneNames = (char**)tri__alloc(sizeof(char*) * (data->scenes_count + 1));
+    for (cgltf_size sc = 0; sc < data->scenes_count; sc++) {
+        if (data->scenes[sc].name) sceneNames[sc] = tri__gltf_unique_name(&b, data->scenes[sc].name);
+        for (cgltf_size n = 0; n < data->scenes[sc].nodes_count; n++) tri__gltf_reserve_names(&b, data->scenes[sc].nodes[n]);
     }
+    for (cgltf_size i = 0; i < data->nodes_count; i++)
+        if (!b.nodeNames[i] && data->nodes[i].name) b.nodeNames[i] = tri__gltf_unique_name(&b, data->nodes[i].name);
+
+    /* skeletons first: their joints are built (and cached) on demand */
+    b.skeletons = (TriSkeleton**)tri__alloc(sizeof(TriSkeleton*) * (data->skins_count + 1));
+    for (cgltf_size i = 0; i < data->skins_count; i++) {
+        b.skeletons[i] = tri__gltf_skin(&b, &data->skins[i]);
+        tri__gltf_push((void***)&out->_skeletons, &out->_skeletonCount, b.skeletons[i]);
+    }
+
+    for (cgltf_size sc = 0; sc < data->scenes_count; sc++) {
+        TriGroup* group = tri_group_new();
+        if (sceneNames[sc]) tri_object3d_set_name(group, sceneNames[sc]);
+        for (cgltf_size n = 0; n < data->scenes[sc].nodes_count; n++) {
+            TriObject3D* child = tri__gltf_node(&b, data->scenes[sc].nodes[n]);
+            if (child->parent) TRI_LOG_WARN("GLTFLoader: node shared between scenes is not cloned yet");
+            else tri_object3d_add(group, child);
+        }
+        out->scenes[sc] = group;
+        free(sceneNames[sc]);
+    }
+    tri__free(sceneNames);
     if (data->scenes_count == 0) {
         /* no scenes: three.js shows nothing either; give an empty group */
         out->scenes[0] = tri_group_new();
         out->sceneCount = 1;
     }
+    /* nodes that are in no scene (joints outside the tree, unused nodes) */
+    for (cgltf_size i = 0; i < data->nodes_count; i++) {
+        if (!b.nodes[i]) continue;
+        TriObject3D* top = b.nodes[i];
+        while (top->parent) top = top->parent;
+        bool inScene = false;
+        for (int sc = 0; sc < out->sceneCount; sc++) if ((TriObject3D*)out->scenes[sc] == top) inScene = true;
+        if (!inScene) tri__gltf_push((void***)&out->_orphans, &out->_orphanCount, top);
+    }
+
+    out->animationCount = (int)data->animations_count;
+    out->animations = (TriAnimationClip**)tri__alloc(sizeof(TriAnimationClip*) * (data->animations_count + 1));
+    for (cgltf_size i = 0; i < data->animations_count; i++) out->animations[i] = tri__gltf_animation(&b, &data->animations[i], (int)i);
+
     out->scene = data->scene ? out->scenes[data->scene - data->scenes] : out->scenes[0];
 
     for (cgltf_size m = 0; m < data->meshes_count; m++) tri__free(b.geometries[m]);
     tri__free(b.geometries);
+    for (cgltf_size i = 0; i < data->nodes_count; i++) free(b.nodeNames[i]);
+    for (int i = 0; i < b.usedCount; i++) free(b.usedNames[i]);
+    free(b.usedNames);
+    free(b.usedCounts);
+    tri__free(b.nodeNames);
+    tri__free(b.nodes);
+    tri__free(b.isBone);
+    tri__free(b.meshSkinned);
+    tri__free(b.skeletons);
     tri__free(b.materials);
     tri__free(b.textureCache);
     free(dir);
@@ -382,6 +583,17 @@ void tri_gltf_dispose(TriGLTF* gltf) {
         if (g->parent) tri_object3d_remove(g->parent, g);
         tri_object3d_free(g);
     }
+    for (int i = 0; i < gltf->_orphanCount; i++) {
+        TriObject3D* o = (TriObject3D*)gltf->_orphans[i];
+        bool dup = false;
+        for (int j = 0; j < i; j++) if (gltf->_orphans[j] == gltf->_orphans[i]) dup = true;
+        if (!dup && !o->parent) tri_object3d_free(o);
+    }
+    free(gltf->_orphans);
+    for (int i = 0; i < gltf->animationCount; i++) tri_animation_clip_free(gltf->animations[i]);
+    tri__free(gltf->animations);
+    for (int i = 0; i < gltf->_skeletonCount; i++) tri_skeleton_dispose(gltf->_skeletons[i]);
+    free(gltf->_skeletons);
     for (int i = 0; i < gltf->_geometryCount; i++) tri_buffer_geometry_dispose(gltf->_geometries[i]);
     for (int i = 0; i < gltf->_materialCount; i++) tri_material_dispose(gltf->_materials[i]);
     for (int i = 0; i < gltf->_textureCount; i++) tri_texture_dispose(gltf->_textures[i]);

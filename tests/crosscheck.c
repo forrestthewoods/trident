@@ -62,6 +62,11 @@ static void out_geometry(const char* name, const TriBufferGeometry* g) {
     end();
 }
 
+static void crosscheck_count_event(const TriAnimationEvent* e, void* user) {
+    (void)e;
+    *(int*)user += 1;
+}
+
 int main(void) {
     const char* orders[] = { "XYZ", "YXZ", "ZXY", "ZYX", "YZX", "XZY" };
     char key[128];
@@ -280,6 +285,73 @@ int main(void) {
                           bcenter.x, bcenter.y, bcenter.z, bb2.min.x, bb2.min.y, bb2.min.z, bb2.max.x, bb2.max.y, bb2.max.z };
     out_floats("box3_set_from_object", box3Out, 18);
     tri_object3d_free(bg);
+
+    /* AnimationMixer: weighted blend, crossFadeTo with warp, loop events, LoopOnce + clamp */
+    {
+        TriGroup* aroot = tri_group_new();
+        TriObject3D* anode = tri_object3d_new(); tri_object3d_set_name(anode, "a");
+        TriBone* bnode = tri_bone_new(); tri_object3d_set_name(bnode, "b");
+        tri_object3d_add(aroot, anode); tri_object3d_add(anode, bnode);
+        const float t3[3] = { 0, 0.5f, 1 }, t2[2] = { 0, 1 }, t4[4] = { 0, 0.2f, 0.5f, 0.8f };
+        const float wp[9] = { 0, 0, 0, 1, 2, 0, 2, 0, -1 };
+        const float wq[8] = { 0, 0, 0, 1, 0, 0.7071068f, 0, 0.7071068f };
+        const float ws[9] = { 1, 1, 1, 2, 2, 2, 1, 3, 1 };
+        const float rp[12] = { 5, 0, 0, 4, 1, 0, 3, 0, 1, 5, 0, 0 };
+        const float rq[8] = { 0.7071068f, 0, 0, 0.7071068f, 0, 0, 0.7071068f, 0.7071068f };
+        const float op[6] = { 0, 3, 0, 0, 5, 0 };
+        TriKeyframeTrack* wt[3] = {
+            tri_vector_keyframe_track_new("a.position", t3, 3, wp, 9, 0),
+            tri_quaternion_keyframe_track_new("a.quaternion", t2, 2, wq, 8, 0),
+            tri_vector_keyframe_track_new("b.scale", t3, 3, ws, 9, TRI_INTERPOLATE_DISCRETE) };
+        TriKeyframeTrack* rt[2] = {
+            tri_vector_keyframe_track_new("a.position", t4, 4, rp, 12, 0),
+            tri_quaternion_keyframe_track_new("a.quaternion", t2, 2, rq, 8, 0) };
+        TriKeyframeTrack* ot[1] = { tri_vector_keyframe_track_new("b.position", t2, 2, op, 6, 0) };
+        TriAnimationClip* walk = tri_animation_clip_new("walk", -1, wt, 3);
+        TriAnimationClip* run = tri_animation_clip_new("run", -1, rt, 2);
+        TriAnimationClip* once = tri_animation_clip_new("once", -1, ot, 1);
+        TriAnimationMixer* amixer = tri_animation_mixer_new(aroot);
+        TriAnimationAction* wa = tri_animation_mixer_clip_action(amixer, walk, NULL);
+        TriAnimationAction* ra = tri_animation_mixer_clip_action(amixer, run, NULL);
+        TriAnimationAction* oa = tri_animation_mixer_clip_action(amixer, once, NULL);
+        tri_animation_action_set_effective_weight(wa, 0.75);
+        tri_animation_action_set_effective_weight(ra, 0.25);
+        tri_animation_action_play(wa); tri_animation_action_play(ra);
+        tri_animation_action_set_loop(oa, TRI_LOOP_ONCE, 1); oa->clampWhenFinished = true;
+        tri_animation_action_play(oa);
+        static int loops; loops = 0;
+        tri_animation_mixer_add_event_listener(amixer, "loop", crosscheck_count_event, &loops);
+        tri_animation_mixer_add_event_listener(amixer, "finished", crosscheck_count_event, &loops);
+        float animOut[30 * 13];
+        int k = 0;
+        for (int step = 0; step < 30; step++) {
+            if (step == 6) {
+                tri_animation_action_set_effective_weight(ra, 1);
+                ra->time = 0;
+                tri_animation_action_cross_fade_to(wa, ra, 0.6, true);
+            }
+            tri_animation_mixer_update(amixer, step < 6 ? 0.1 : 0.07);
+            animOut[k++] = anode->position.x; animOut[k++] = anode->position.y; animOut[k++] = anode->position.z;
+            animOut[k++] = anode->quaternion.x; animOut[k++] = anode->quaternion.y; animOut[k++] = anode->quaternion.z; animOut[k++] = anode->quaternion.w;
+            animOut[k++] = bnode->scale.y; animOut[k++] = bnode->position.y;
+            animOut[k++] = (float)tri_animation_action_get_effective_weight(wa);
+            animOut[k++] = (float)tri_animation_action_get_effective_time_scale(ra);
+            animOut[k++] = (float)wa->time + (float)ra->time;
+            animOut[k++] = (float)loops;
+        }
+        out_floats("animation_mixer", animOut, k);
+        /* Skeleton.update: bone matrices after the mixer moved the bones */
+        tri_object3d_update_matrix_world(aroot, true);
+        TriBone* sbones[1] = { bnode };
+        TriMatrix4 inv = tri_mat4_identity(); inv.elements[12] = -1; inv.elements[13] = 0.5f;
+        TriSkeleton* skel = tri_skeleton_new(sbones, 1, &inv);
+        tri_skeleton_update(skel);
+        out_floats("skeleton_bone_matrices", skel->boneMatrices, 16);
+        tri_skeleton_dispose(skel);
+        tri_animation_mixer_free(amixer);
+        tri_animation_clip_free(walk); tri_animation_clip_free(run); tri_animation_clip_free(once);
+        tri_object3d_free(aroot);
+    }
 
     printf("\n}\n");
 

@@ -1,0 +1,85 @@
+<!doctype html>
+<!-- Reference: three.js's webgl_animation_skinning_blending, for pixel comparison with
+     examples/animation_skinning_blending. Without the lil-gui panel and Stats; the model is
+     loaded before the loop starts, like the C port. -->
+<html><head><meta charset="utf-8"><title>three.js reference: animation_skinning_blending</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}</style></head>
+<body>
+<script type="importmap">{ "imports": { "three": "./three/three.module.js", "three/addons/": "./jsm/" } }</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+const qs = new URLSearchParams(location.search);
+const stopFrame = Number(qs.get('stopFrame') || 0);
+const fixedStep = Number(qs.get('fixedStep') || 16.6667);
+let frame = 0;
+
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 1, 100);
+camera.position.set(1, 2, -3);
+camera.lookAt(0, 1, 0);
+const timer = new THREE.Timer();
+timer._startTime = 0;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xa0a0a0);
+scene.fog = new THREE.Fog(0xa0a0a0, 10, 50);
+
+const hemiLight = new THREE.HemisphereLight(0xffffff, 0x8d8d8d, 3);
+hemiLight.position.set(0, 20, 0);
+scene.add(hemiLight);
+
+const dirLight = new THREE.DirectionalLight(0xffffff, 3);
+dirLight.position.set(-3, 10, -10);
+dirLight.castShadow = true;
+dirLight.shadow.camera.top = 2;
+dirLight.shadow.camera.bottom = -2;
+dirLight.shadow.camera.left = -2;
+dirLight.shadow.camera.right = 2;
+dirLight.shadow.camera.near = 0.1;
+dirLight.shadow.camera.far = 40;
+scene.add(dirLight);
+
+const mesh = new THREE.Mesh(new THREE.PlaneGeometry(100, 100), new THREE.MeshPhongMaterial({ color: 0xcbcbcb, depthWrite: false }));
+mesh.rotation.x = -Math.PI / 2;
+mesh.receiveShadow = true;
+scene.add(mesh);
+
+const gltf = await new GLTFLoader().loadAsync('models/gltf/Soldier.glb');
+const model = gltf.scene;
+scene.add(model);
+model.traverse(function (object) { if (object.isMesh) object.castShadow = true; });
+const skeleton = new THREE.SkeletonHelper(model);
+skeleton.visible = false;
+scene.add(skeleton);
+
+const animations = gltf.animations;
+const mixer = new THREE.AnimationMixer(model);
+const idleAction = mixer.clipAction(animations[0]);
+const walkAction = mixer.clipAction(animations[3]);
+const runAction = mixer.clipAction(animations[1]);
+const actions = [idleAction, walkAction, runAction];
+function setWeight(action, weight) {
+  action.enabled = true;
+  action.setEffectiveTimeScale(1);
+  action.setEffectiveWeight(weight);
+}
+setWeight(idleAction, 0.0);
+setWeight(walkAction, 1.0);
+setWeight(runAction, 0.0);
+actions.forEach(function (action) { action.play(); });
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+renderer.setAnimationLoop(function animate() {
+  if (stopFrame && frame >= stopFrame) return;
+  timer.update(frame * fixedStep);
+  mixer.update(timer.getDelta());
+  renderer.render(scene, camera);
+  if (++frame === stopFrame) window.triStopped = true;
+});
+</script>
+</body></html>

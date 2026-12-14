@@ -193,6 +193,42 @@ geoNoGroups('torus', new THREE.TorusGeometry(2, 0.5, 6, 10, 5.0));
   const bmat = new THREE.Matrix4().makeRotationY(0.9); bmat.elements[12] = 3;
   const bb2 = bb.clone().applyMatrix4(bmat);
   put('box3_set_from_object', [...bb.min.toArray(), ...bb.max.toArray(), ...bs.toArray(), ...bc.toArray(), ...bb2.min.toArray(), ...bb2.max.toArray()]);
+  {
+    const aroot = new THREE.Group();
+    const anode = new THREE.Object3D(); anode.name = 'a';
+    const bnode = new THREE.Bone(); bnode.name = 'b';
+    aroot.add(anode); anode.add(bnode);
+    const t3 = [0, 0.5, 1], t2 = [0, 1], t4 = [0, 0.2, 0.5, 0.8];
+    const walk = new THREE.AnimationClip('walk', undefined, [
+      new THREE.VectorKeyframeTrack('a.position', t3, [0, 0, 0, 1, 2, 0, 2, 0, -1]),
+      new THREE.QuaternionKeyframeTrack('a.quaternion', t2, [0, 0, 0, 1, 0, 0.7071068, 0, 0.7071068]),
+      new THREE.VectorKeyframeTrack('b.scale', t3, [1, 1, 1, 2, 2, 2, 1, 3, 1], THREE.InterpolateDiscrete)]);
+    const run = new THREE.AnimationClip('run', undefined, [
+      new THREE.VectorKeyframeTrack('a.position', t4, [5, 0, 0, 4, 1, 0, 3, 0, 1, 5, 0, 0]),
+      new THREE.QuaternionKeyframeTrack('a.quaternion', t2, [0.7071068, 0, 0, 0.7071068, 0, 0, 0.7071068, 0.7071068])]);
+    const once = new THREE.AnimationClip('once', undefined, [new THREE.VectorKeyframeTrack('b.position', t2, [0, 3, 0, 0, 5, 0])]);
+    const amixer = new THREE.AnimationMixer(aroot);
+    const wa = amixer.clipAction(walk), ra = amixer.clipAction(run), oa = amixer.clipAction(once);
+    wa.setEffectiveWeight(0.75); ra.setEffectiveWeight(0.25);
+    wa.play(); ra.play();
+    oa.setLoop(THREE.LoopOnce, 1); oa.clampWhenFinished = true; oa.play();
+    let loops = 0;
+    amixer.addEventListener('loop', () => loops++);
+    amixer.addEventListener('finished', () => loops++);
+    const out = [];
+    for (let step = 0; step < 30; step++) {
+      if (step === 6) { ra.setEffectiveWeight(1); ra.time = 0; wa.crossFadeTo(ra, 0.6, true); }
+      amixer.update(step < 6 ? 0.1 : 0.07);
+      out.push(...anode.position.toArray(), ...anode.quaternion.toArray(), bnode.scale.y, bnode.position.y,
+        wa.getEffectiveWeight(), ra.getEffectiveTimeScale(), Math.fround(wa.time) + Math.fround(ra.time), loops);
+    }
+    put('animation_mixer', out);
+    aroot.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4(); inv.elements[12] = -1; inv.elements[13] = 0.5;
+    const skel = new THREE.Skeleton([bnode], [inv]);
+    skel.update();
+    put('skeleton_bone_matrices', Array.from(skel.boneMatrices));
+  }
 }
 
 // ---- compare ----

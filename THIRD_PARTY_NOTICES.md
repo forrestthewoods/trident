@@ -21,6 +21,7 @@ license below unless noted otherwise:
 
 - `models/json/suzanne_buffergeometry.json`: Suzanne, the Blender monkey, as exported in the three.js repository.
 - `textures/equirectangular/royal_esplanade_2k.hdr.jpg`: Royal Esplanade HDRI from Poly Haven (CC0), as the UltraHDR JPEG in three.js.
+- `models/gltf/Soldier.glb`: the soldier character from three.js's examples (r187).
 - `models/gltf/DamagedHelmet/`: "Battle Damaged Sci-fi Helmet - PBR" by theblueturtle_, from the
   Khronos glTF-Sample-Assets repository. Its LICENSE lists CC-BY 4.0 and CC-BY-NC 4.0
   (https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/DamagedHelmet). Fine for
@@ -34,8 +35,9 @@ and lighting / color-space shader functions from ShaderChunk (src/shaders/tri_sh
 DFG lookup table (src/tri_dfg_lut.h), OrbitControls (src/tri_controls.c), CameraHelper
 (src/tri_object3d.c), ShadowMapViewer (src/tri_shadow_map_viewer.c, src/shaders/materials/),
 PMREMGenerator and CubeCamera (src/tri_environment.c, src/shaders/materials/environment.glsl,
-src/shaders/chunks/), UltraHDRLoader (src/tri_loader_ultrahdr.c) and GLTFLoader's scene
-construction (src/tri_loader_gltf.c).
+src/shaders/chunks/), UltraHDRLoader (src/tri_loader_ultrahdr.c), GLTFLoader's scene
+construction (src/tri_loader_gltf.c), the animation system (src/tri_animation.c) and
+Skeleton / SkinnedMesh / SkeletonHelper (src/tri_skeleton.c).
 
 ```
 The MIT License

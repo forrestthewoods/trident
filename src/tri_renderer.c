@@ -138,6 +138,7 @@ typedef struct TriRendererInternal {
     int              openFace, openMip;
     TriPassInfo      pass;
     bool             screenPassDone; /* a swapchain pass happened this frame */
+    uint64_t         renderCount;    /* render() calls (three.js info.render.frame) */
     bool             viewportSet, scissorSet, scissorTest;
     int              viewport[4], scissor[4];
 
@@ -498,6 +499,33 @@ static void tri__release_texture_gpu(TriTexture* t) {
     if (t->_gpuView) sg_destroy_view((sg_view){ t->_gpuView });
     if (t->_gpuImage) sg_destroy_image((sg_image){ t->_gpuImage });
     t->_gpuImage = t->_gpuView = 0;
+}
+
+void tri__renderer_release_skeleton(TriSkeleton* s) {
+    if (!s) return;
+    if (s->_gpuView) sg_destroy_view((sg_view){ s->_gpuView });
+    if (s->_gpuImage) sg_destroy_image((sg_image){ s->_gpuImage });
+    s->_gpuView = s->_gpuImage = 0;
+}
+
+/* skeleton.boneTexture: RGBA32F, 4 texels per bone matrix, written once per frame */
+static sg_view tri__bone_view(TriRendererInternal* in, TriSkeleton* s) {
+    int size = s->boneTextureSize;
+    if (!s->_gpuImage) {
+        sg_image img = sg_make_image(&(sg_image_desc){ .width = size, .height = size, .pixel_format = SG_PIXELFORMAT_RGBA32F,
+                                                       .usage = { .write_transient = true }, .label = "trident-bone-texture" });
+        s->_gpuImage = img.id;
+        s->_gpuView = tri__make_texture_view(img).id;
+        s->_gpuFrame = UINT64_MAX;
+    }
+    if (s->_gpuFrame != (uint64_t)in->info.frame) {
+        /* transient: written on first use in every frame */
+        sg_write_image_transient(&(sg_write_image_desc){
+            .src.data = { s->boneMatrices, (size_t)size * (size_t)size * 16 },
+            .dst.image = { s->_gpuImage } });
+        s->_gpuFrame = (uint64_t)in->info.frame;
+    }
+    return (sg_view){ s->_gpuView };
 }
 
 void tri__renderer_release_texture(TriTexture* t) {
@@ -1051,7 +1079,14 @@ static int tri__kind_for(const TriMaterial* m) {
 
 static int tri__variant_for(const TriObject3D* o) {
     if (o->objectType == TRI_INSTANCED_MESH) return TRI_VARIANT_INST;
-    if (o->objectType == TRI_SKINNED_MESH) return TRI_VARIANT_SKIN;
+    if (o->objectType == TRI_SKINNED_MESH) {
+        const TriSkinnedMesh* sm = (const TriSkinnedMesh*)o;
+        TriBufferAttribute* si = sm->geometry ? tri_buffer_geometry_get_attribute(sm->geometry, "skinIndex") : NULL;
+        TriBufferAttribute* sw = sm->geometry ? tri_buffer_geometry_get_attribute(sm->geometry, "skinWeight") : NULL;
+        if (sm->skeleton && si && sw && si->arrayType == TRI_FLOAT32 && sw->arrayType == TRI_FLOAT32 &&
+            si->itemSize == 4 && sw->itemSize == 4)
+            return TRI_VARIANT_SKIN;
+    }
     return TRI_VARIANT_STD;
 }
 
@@ -1079,6 +1114,13 @@ static void tri__project_object(TriRenderer* r, TriObject3D* o, const TriCamera*
     const TriMatrix4* view = &camera->matrixWorldInverse;
     if (tri__is_mesh(o)) {
         TriMesh* mesh = (TriMesh*)o;
+        if (o->objectType == TRI_SKINNED_MESH) {
+            TriSkeleton* sk = ((TriSkinnedMesh*)o)->skeleton;
+            if (sk && sk->_frame != in->renderCount) {
+                tri_skeleton_update(sk);
+                sk->_frame = in->renderCount;
+            }
+        }
         if (mesh->geometry && mesh->material && mesh->material->visible) {
             TriVector3 p = tri_vec3_set_from_matrix_position(&o->matrixWorld);
             p = tri_vec3_apply_matrix4(p, viewProj);
@@ -1322,6 +1364,11 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
             bind.vertex_buffers[5] = zero;
         }
     }
+    TriSkinnedMesh* skinned = variant == TRI_VARIANT_SKIN ? (TriSkinnedMesh*)mesh : NULL;
+    if (skinned) {
+        bind.vertex_buffers[4] = tri__upload_attribute(tri_buffer_geometry_get_attribute(g, "skinIndex"), false);
+        bind.vertex_buffers[5] = tri__upload_attribute(tri_buffer_geometry_get_attribute(g, "skinWeight"), false);
+    }
 
     TriPipelineKey key;
     memset(&key, 0, sizeof(key));
@@ -1338,7 +1385,7 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
     key.colorWrite = m->colorWrite ? 1 : 0;
     key.colorItemSize = (uint8_t)(col ? col->itemSize : 4);
     TriObjectType otype = mesh->objectType;
-    bool isLine = otype == TRI_LINE_SEGMENTS || otype == TRI_LINE || otype == TRI_CAMERA_HELPER;
+    bool isLine = otype == TRI_LINE_SEGMENTS || otype == TRI_LINE || otype == TRI_CAMERA_HELPER || otype == TRI_SKELETON_HELPER;
     key.primitive = (uint8_t)(otype == TRI_LINE ? SG_PRIMITIVETYPE_LINE_STRIP : (isLine ? SG_PRIMITIVETYPE_LINES : SG_PRIMITIVETYPE_TRIANGLES));
     if (isLine) key.cull = SG_CULLMODE_NONE;
 
@@ -1401,7 +1448,7 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
             bind.views[VIEW_shadowMap0 + s] = (sg_view){ map->depthTexture->_gpuView };
     }
     bind.samplers[SMP_shadowSampler] = r->shadowMap.type == TRI_BASIC_SHADOW_MAP ? in->shadowSamplerNearest : in->shadowSampler;
-    bind.views[VIEW_boneTexture] = in->boneView;
+    bind.views[VIEW_boneTexture] = skinned ? tri__bone_view(in, skinned->skeleton) : in->boneView;
     bind.samplers[SMP_boneSampler] = in->nearestSampler;
     sg_apply_bindings(&bind);
 
@@ -1419,8 +1466,8 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
     tri__copy_mat4(vs.projectionMatrix, &projection);
     tri__copy_mat4(vs.viewMatrix, &camera->matrixWorldInverse);
     tri__copy_mat4(vs.normalMatrix, &n4);
-    tri__copy_mat4(vs.bindMatrix, &identity);
-    tri__copy_mat4(vs.bindMatrixInverse, &identity);
+    tri__copy_mat4(vs.bindMatrix, skinned ? &skinned->bindMatrix : &identity);
+    tri__copy_mat4(vs.bindMatrixInverse, skinned ? &skinned->bindMatrixInverse : &identity);
     vs.vsFlags[0] = col ? 1.0f : 0.0f;
     vs.vsFlags[1] = instanceColors ? 1.0f : 0.0f;
     sg_apply_uniforms(UB_vs_params, &SG_RANGE(vs));
@@ -1895,6 +1942,7 @@ void tri_renderer_render(TriRenderer* r, void* sceneArg, void* cameraArg) {
     }
     TriCamera* camera = (TriCamera*)camObj;
     TriScene* sceneObj = scene->objectType == TRI_SCENE ? (TriScene*)scene : NULL;
+    in->renderCount++;
 
     TriRenderTarget* bgTarget = NULL;
     bool bgPmrem = false;

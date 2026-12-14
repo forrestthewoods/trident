@@ -635,6 +635,7 @@ typedef enum TriObjectType {
     TRI_LINE,
     TRI_CAMERA_HELPER,
     TRI_CUBE_CAMERA,
+    TRI_SKELETON_HELPER,
 } TriObjectType;
 
 typedef enum TriFogType { TRI_FOG_NONE = 0, TRI_FOG_LINEAR = 1, TRI_FOG_EXP2 = 2 } TriFogType;
@@ -795,6 +796,51 @@ typedef struct TriCubeCamera {
     int              activeMipmapLevel;
 } TriCubeCamera;
 
+/* Bone: an Object3D that a Skeleton drives. */
+typedef struct TriBone { TRI_OBJECT3D_FIELDS; } TriBone;
+
+/* Skeleton(bones, boneInverses). boneMatrices holds bone.matrixWorld * boneInverse per bone
+   after update(); the renderer calls update() once per frame for every visible SkinnedMesh. */
+typedef struct TriSkeleton {
+    TriBone**   bones;
+    int         boneCount;
+    TriMatrix4* boneInverses;
+    float*      boneMatrices;      /* 16 floats per bone, padded to the bone texture size */
+    int         boneTextureSize;   /* computeBoneTexture(): square RGBA32F texture */
+    uint32_t    id;
+    /* internal */
+    uint32_t    _gpuImage, _gpuView;
+    uint64_t    _frame, _gpuFrame;
+} TriSkeleton;
+
+/* bones are copied (not owned); boneInverses may be NULL (calculateInverses()) */
+TriSkeleton* tri_skeleton_new(TriBone* const* bones, int boneCount, const TriMatrix4* boneInverses);
+void         tri_skeleton_calculate_inverses(TriSkeleton* skeleton);
+void         tri_skeleton_pose(TriSkeleton* skeleton);
+void         tri_skeleton_update(TriSkeleton* skeleton);
+TriBone*     tri_skeleton_get_bone_by_name(const TriSkeleton* skeleton, const char* name);
+/* skeleton.dispose() plus freeing the struct (bones are not freed) */
+void         tri_skeleton_dispose(TriSkeleton* skeleton);
+
+typedef enum TriBindMode { TRI_ATTACHED_BIND_MODE = 0, TRI_DETACHED_BIND_MODE = 1 } TriBindMode;
+
+/* SkinnedMesh: geometry needs skinIndex and skinWeight (4 floats per vertex). */
+typedef struct TriSkinnedMesh {
+    TRI_MESH_FIELDS;
+    TriBindMode  bindMode;          /* default TRI_ATTACHED_BIND_MODE */
+    TriMatrix4   bindMatrix;
+    TriMatrix4   bindMatrixInverse;
+    TriSkeleton* skeleton;          /* not owned */
+} TriSkinnedMesh;
+
+/* SkeletonHelper(object): lines from each bone to its parent bone (blue to green). */
+typedef struct TriSkeletonHelper {
+    TRI_MESH_FIELDS;
+    TriObject3D* root;
+    TriBone**    bones;
+    int          boneCount;
+} TriSkeletonHelper;
+
 /* light.shadow (DirectionalLight and SpotLight). Set light->castShadow = true and
    renderer->shadowMap.enabled = true, like three.js. */
 typedef struct TriLightShadow {
@@ -833,6 +879,16 @@ struct TriRenderer;
 /* cubeCamera.update(renderer, scene): renders the six faces of renderTarget. */
 void                   tri_cube_camera_update(TriCubeCamera* cubeCamera, struct TriRenderer* renderer, void* scene);
 void                   tri_camera_helper_update(TriCameraHelper* helper);
+TriBone*               tri_bone_new(void);
+TriSkinnedMesh*        tri_skinned_mesh_new(TriBufferGeometry* geometry, void* material);
+/* skinnedMesh.bind(skeleton, bindMatrix); bindMatrix NULL = the mesh's current matrixWorld,
+   after calculating the skeleton's inverses (like three.js with bindMatrix undefined) */
+void                   tri_skinned_mesh_bind(TriSkinnedMesh* mesh, TriSkeleton* skeleton, const TriMatrix4* bindMatrix);
+void                   tri_skinned_mesh_pose(TriSkinnedMesh* mesh);
+void                   tri_skinned_mesh_normalize_skin_weights(TriSkinnedMesh* mesh);
+/* getVertexPosition(index): the skinned, mesh-local position of a vertex */
+TriVector3             tri_skinned_mesh_get_vertex_position(const TriSkinnedMesh* mesh, int index);
+TriSkeletonHelper*     tri_skeleton_helper_new(void* object);
 void                   tri_instanced_mesh_set_matrix_at(TriInstancedMesh* mesh, int index, const TriMatrix4* matrix);
 TriMatrix4             tri_instanced_mesh_get_matrix_at(const TriInstancedMesh* mesh, int index);
 void                   tri_instanced_mesh_set_color_at(TriInstancedMesh* mesh, int index, TriColor color);
@@ -1025,9 +1081,136 @@ void     tri_timer_update(TriTimer* timer, double timestampMs);
 float    tri_timer_get_delta(const TriTimer* timer);   /* seconds */
 float    tri_timer_get_elapsed(const TriTimer* timer); /* seconds */
 
+/* ========================================================================== */
+/*  Animation (AnimationMixer, AnimationAction, AnimationClip, KeyframeTrack)   */
+/* ========================================================================== */
+
+typedef enum TriInterpolation {
+    TRI_INTERPOLATE_DISCRETE = 2300,
+    TRI_INTERPOLATE_LINEAR   = 2301,
+    TRI_INTERPOLATE_SMOOTH   = 2302,  /* not supported yet: falls back to linear */
+} TriInterpolation;
+
+typedef enum TriLoopMode { TRI_LOOP_ONCE = 2200, TRI_LOOP_REPEAT = 2201, TRI_LOOP_PING_PONG = 2202 } TriLoopMode;
+typedef enum TriAnimationBlendMode { TRI_NORMAL_ANIMATION_BLEND_MODE = 2500, TRI_ADDITIVE_ANIMATION_BLEND_MODE = 2501 } TriAnimationBlendMode;
+
+typedef enum TriKeyframeTrackType {
+    TRI_NUMBER_KEYFRAME_TRACK,
+    TRI_VECTOR_KEYFRAME_TRACK,
+    TRI_QUATERNION_KEYFRAME_TRACK,
+} TriKeyframeTrackType;
+
+/* KeyframeTrack. name is "nodeName.property" (position, quaternion, scale). */
+typedef struct TriKeyframeTrack {
+    char                 name[128];
+    TriKeyframeTrackType trackType;
+    float*               times;       /* owned */
+    float*               values;      /* owned, getValueSize() floats per time */
+    int                  timeCount;
+    int                  valueCount;
+    TriInterpolation     interpolation;
+    bool                 _gltfCubicSpline; /* glTF CUBICSPLINE (in-tangent, value, out-tangent) */
+} TriKeyframeTrack;
+
+/* new THREE.VectorKeyframeTrack(name, times, values, interpolation) and friends; arrays are copied.
+   interpolation 0 = the default (linear). */
+TriKeyframeTrack* tri_number_keyframe_track_new(const char* name, const float* times, int timeCount, const float* values, int valueCount, TriInterpolation interpolation);
+TriKeyframeTrack* tri_vector_keyframe_track_new(const char* name, const float* times, int timeCount, const float* values, int valueCount, TriInterpolation interpolation);
+TriKeyframeTrack* tri_quaternion_keyframe_track_new(const char* name, const float* times, int timeCount, const float* values, int valueCount, TriInterpolation interpolation);
+int               tri_keyframe_track_get_value_size(const TriKeyframeTrack* track);
+void              tri_keyframe_track_free(TriKeyframeTrack* track);
+
+typedef struct TriAnimationClip {
+    char                   name[64];
+    double                 duration;
+    TriKeyframeTrack**     tracks;
+    int                    trackCount;
+    TriAnimationBlendMode  blendMode;
+    uint32_t               id;
+} TriAnimationClip;
+
+/* new THREE.AnimationClip(name, duration, tracks): takes ownership of the tracks (and copies the
+   pointer array). duration < 0 = resetDuration(). */
+TriAnimationClip* tri_animation_clip_new(const char* name, double duration, TriKeyframeTrack* const* tracks, int trackCount);
+/* AnimationClip.findByName(clips, name) */
+TriAnimationClip* tri_animation_clip_find_by_name(TriAnimationClip* const* clips, int count, const char* name);
+void              tri_animation_clip_free(TriAnimationClip* clip);
+
+typedef struct TriAnimationMixer TriAnimationMixer;
+
+typedef struct TriAnimationAction {
+    TriLoopMode           loop;              /* default TRI_LOOP_REPEAT */
+    double                time;
+    double                timeScale;         /* default 1 */
+    double                weight;            /* default 1 */
+    double                repetitions;       /* default INFINITY */
+    bool                  paused;
+    bool                  enabled;           /* default true */
+    bool                  clampWhenFinished;
+    bool                  zeroSlopeAtStart, zeroSlopeAtEnd;
+    TriAnimationBlendMode blendMode;
+    struct TriAnimationActionState* _state;
+} TriAnimationAction;
+
+/* mixer.addEventListener('loop' | 'finished', fn) */
+typedef struct TriAnimationEvent {
+    const char*          type;       /* "loop" or "finished" */
+    TriAnimationAction*  action;
+    double               loopDelta;  /* loop */
+    int                  direction;  /* finished */
+} TriAnimationEvent;
+typedef void (*TriAnimationEventFn)(const TriAnimationEvent* event, void* user);
+
+struct TriAnimationMixer {
+    double time;
+    double timeScale;   /* default 1 */
+    struct TriAnimationMixerState* _state;
+};
+
+TriAnimationMixer*  tri_animation_mixer_new(void* root);
+/* clipAction(clip, optionalRoot): optionalRoot NULL = the mixer's root */
+TriAnimationAction* tri_animation_mixer_clip_action(TriAnimationMixer* mixer, TriAnimationClip* clip, void* optionalRoot);
+TriAnimationAction* tri_animation_mixer_existing_action(TriAnimationMixer* mixer, TriAnimationClip* clip, void* optionalRoot);
+void                tri_animation_mixer_update(TriAnimationMixer* mixer, double deltaTime);
+void                tri_animation_mixer_set_time(TriAnimationMixer* mixer, double time);
+void                tri_animation_mixer_stop_all_action(TriAnimationMixer* mixer);
+void*               tri_animation_mixer_get_root(const TriAnimationMixer* mixer);
+void                tri_animation_mixer_add_event_listener(TriAnimationMixer* mixer, const char* type, TriAnimationEventFn fn, void* user);
+void                tri_animation_mixer_remove_event_listener(TriAnimationMixer* mixer, const char* type, TriAnimationEventFn fn, void* user);
+/* frees the mixer and its actions (clips and the root are not freed) */
+void                tri_animation_mixer_free(TriAnimationMixer* mixer);
+
+TriAnimationAction* tri_animation_action_play(TriAnimationAction* action);
+TriAnimationAction* tri_animation_action_stop(TriAnimationAction* action);
+TriAnimationAction* tri_animation_action_reset(TriAnimationAction* action);
+bool                tri_animation_action_is_running(const TriAnimationAction* action);
+bool                tri_animation_action_is_scheduled(const TriAnimationAction* action);
+TriAnimationAction* tri_animation_action_start_at(TriAnimationAction* action, double time);
+TriAnimationAction* tri_animation_action_set_loop(TriAnimationAction* action, TriLoopMode mode, double repetitions);
+TriAnimationAction* tri_animation_action_set_effective_weight(TriAnimationAction* action, double weight);
+double              tri_animation_action_get_effective_weight(const TriAnimationAction* action);
+TriAnimationAction* tri_animation_action_fade_in(TriAnimationAction* action, double duration);
+TriAnimationAction* tri_animation_action_fade_out(TriAnimationAction* action, double duration);
+TriAnimationAction* tri_animation_action_cross_fade_from(TriAnimationAction* action, TriAnimationAction* fadeOutAction, double duration, bool warp);
+TriAnimationAction* tri_animation_action_cross_fade_to(TriAnimationAction* action, TriAnimationAction* fadeInAction, double duration, bool warp);
+TriAnimationAction* tri_animation_action_stop_fading(TriAnimationAction* action);
+TriAnimationAction* tri_animation_action_set_effective_time_scale(TriAnimationAction* action, double timeScale);
+double              tri_animation_action_get_effective_time_scale(const TriAnimationAction* action);
+TriAnimationAction* tri_animation_action_set_duration(TriAnimationAction* action, double duration);
+TriAnimationAction* tri_animation_action_sync_with(TriAnimationAction* action, const TriAnimationAction* other);
+TriAnimationAction* tri_animation_action_halt(TriAnimationAction* action, double duration);
+TriAnimationAction* tri_animation_action_warp(TriAnimationAction* action, double startTimeScale, double endTimeScale, double duration);
+TriAnimationAction* tri_animation_action_stop_warping(TriAnimationAction* action);
+TriAnimationMixer*  tri_animation_action_get_mixer(const TriAnimationAction* action);
+TriAnimationClip*   tri_animation_action_get_clip(const TriAnimationAction* action);
+void*               tri_animation_action_get_root(const TriAnimationAction* action);
+
+/* PropertyBinding.sanitizeNodeName(name): whitespace -> '_', drops [ ] . : / (in place) */
+void tri_property_binding_sanitize_node_name(char* name);
+
 /* GLTFLoader: .glb and .gltf (with external or embedded buffers and images), synchronous.
    Meshes get MeshStandardMaterial (MeshBasicMaterial for KHR_materials_unlit) set up like
-   three.js's loader. Skins and animations are not loaded yet. */
+   three.js's loader, including skins (SkinnedMesh, Bone, Skeleton) and animations. */
 typedef struct TriGLTF {
     TriGroup*  scene;        /* gltf.scene (the default scene) */
     TriGroup** scenes;
@@ -1036,6 +1219,9 @@ typedef struct TriGLTF {
     TriBufferGeometry** _geometries; int _geometryCount;
     TriMaterial**       _materials;  int _materialCount;
     TriTexture**        _textures;   int _textureCount;
+    TriAnimationClip**  animations;  int animationCount;   /* gltf.animations */
+    TriSkeleton**       _skeletons;  int _skeletonCount;
+    void**              _orphans;    int _orphanCount;      /* built nodes outside every scene */
 } TriGLTF;
 TriGLTF* tri_gltf_loader_load(const char* path);
 /* Removes the scenes from their parents and frees them with every geometry, material and

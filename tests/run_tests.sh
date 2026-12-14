@@ -8,7 +8,7 @@ OUT=build/tests
 mkdir -p "$OUT"
 $CC -std=c11 -O2 -c src/tri_vendor_stb.c -o "$OUT/tri_vendor_stb.o"
 $CC -std=c11 -Wall -Wextra -O2 -Iinclude -Isrc \
-    tests/crosscheck.c src/tri_math.c src/tri_object3d.c src/tri_geometry.c src/tri_material.c \
+    tests/crosscheck.c src/tri_math.c src/tri_object3d.c src/tri_geometry.c src/tri_material.c src/tri_skeleton.c src/tri_animation.c \
     src/tri_texture.c src/tri_file.c src/tri_json.c src/tri_loader_json.c tests/stub_renderer.c "$OUT/tri_vendor_stb.o" \
     -lm -o "$OUT/crosscheck"
 "$OUT/crosscheck" > "$OUT/crosscheck.json"

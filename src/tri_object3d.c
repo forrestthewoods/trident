@@ -49,7 +49,8 @@ bool tri__is_light(const TriObject3D* o) {
 
 bool tri__is_mesh(const TriObject3D* o) {
     return o->objectType == TRI_MESH || o->objectType == TRI_INSTANCED_MESH || o->objectType == TRI_SKINNED_MESH ||
-           o->objectType == TRI_LINE_SEGMENTS || o->objectType == TRI_LINE || o->objectType == TRI_CAMERA_HELPER;
+           o->objectType == TRI_LINE_SEGMENTS || o->objectType == TRI_LINE || o->objectType == TRI_CAMERA_HELPER ||
+           o->objectType == TRI_SKELETON_HELPER;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -77,7 +78,7 @@ static void tri__object3d_init(TriObject3D* o, TriObjectType objectType, const c
     o->_syncedQuaternion = o->quaternion;
 }
 
-static void* tri__object_new(size_t size, TriObjectType objectType, const char* type) {
+void* tri__object_new(size_t size, TriObjectType objectType, const char* type) {
     TriObject3D* o = (TriObject3D*)tri__alloc(size);
     tri__object3d_init(o, objectType, type);
     return o;
@@ -407,10 +408,11 @@ void tri_object3d_free(void* object) {
         if (s->map) tri_render_target_dispose(s->map);
         tri__free(s);
     }
-    if (o->objectType == TRI_CAMERA_HELPER) {
-        TriCameraHelper* h = (TriCameraHelper*)o;
+    if (o->objectType == TRI_CAMERA_HELPER || o->objectType == TRI_SKELETON_HELPER) {
+        TriMesh* h = (TriMesh*)o;
         tri_buffer_geometry_dispose(h->geometry);
         tri_material_dispose(h->material);
+        if (o->objectType == TRI_SKELETON_HELPER) tri__free(((TriSkeletonHelper*)o)->bones);
     }
     if (o->objectType == TRI_INSTANCED_MESH) {
         TriInstancedMesh* m = (TriInstancedMesh*)o;
@@ -521,6 +523,10 @@ static void tri__after_world_update(TriObject3D* o) {
     if (tri__is_camera(o)) {
         TriCamera* c = (TriCamera*)o;
         c->matrixWorldInverse = tri_mat4_invert(&c->matrixWorld);
+    } else if (o->objectType == TRI_SKINNED_MESH) {
+        TriSkinnedMesh* m = (TriSkinnedMesh*)o;
+        m->bindMatrixInverse = m->bindMode == TRI_ATTACHED_BIND_MODE ? tri_mat4_invert(&m->matrixWorld)
+                                                                     : tri_mat4_invert(&m->bindMatrix);
     }
 }
 
@@ -532,6 +538,7 @@ void tri_object3d_update_matrix_world(void* object, bool force) {
         o->matrix = ((TriCameraHelper*)o)->camera->matrixWorld;
         o->matrixWorldNeedsUpdate = true;
     }
+    if (o->objectType == TRI_SKELETON_HELPER) tri__skeleton_helper_update((TriSkeletonHelper*)o);
     if (o->matrixAutoUpdate) tri_object3d_update_matrix(o);
     if (o->matrixWorldNeedsUpdate || force) {
         if (o->matrixWorldAutoUpdate) {
