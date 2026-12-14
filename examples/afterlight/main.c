@@ -45,6 +45,9 @@ static bool usePost = true;
 static TriRenderTarget* sceneTarget;
 static TriShaderMaterial* postMaterial;
 static TriFullScreenQuad* postQuad;
+static TriRenderTarget* fogTarget;        /* sun shafts at half resolution */
+static TriShaderMaterial* fogMaterial;
+static TriFullScreenQuad* fogQuad;
 static float postTime;
 
 static Mode mode = MODE_TITLE;
@@ -829,38 +832,65 @@ static void post_size(void) {
         tri_render_target_set_size(sceneTarget, pw, ph);
     }
     tri_shader_material_set_vec2(postMaterial, "resolution", tri_vec2((float)pw, (float)ph));
+    int fw = (pw + 1) / 2, fh = (ph + 1) / 2;
+    if (!fogTarget) {
+        TriRenderTargetOptions o = { 0 };
+        o.type = TRI_HALF_FLOAT_TYPE;
+        o.noDepthBuffer = true;
+        fogTarget = tri_render_target_new(fw, fh, &o);
+    } else if (fogTarget->width != fw || fogTarget->height != fh) {
+        tri_render_target_set_size(fogTarget, fw, fh);
+    }
+    tri_shader_material_set_vec2(postMaterial, "fogTexel", tri_vec2(1.0f / fw, 1.0f / fh));
+}
+
+/* both passes read the same uniforms: set them on each material */
+static void post_set_float(const char* name, float v) {
+    tri_shader_material_set_float(postMaterial, name, v);
+    tri_shader_material_set_float(fogMaterial, name, v);
+}
+static void post_set_vec3(const char* name, TriVector3 v) {
+    tri_shader_material_set_vec3(postMaterial, name, v);
+    tri_shader_material_set_vec3(fogMaterial, name, v);
+}
+static void post_set_mat4(const char* name, const TriMatrix4* m) {
+    tri_shader_material_set_mat4(postMaterial, name, m);
+    tri_shader_material_set_mat4(fogMaterial, name, m);
 }
 
 static void build_post(void) {
     postMaterial = tri_shader_material_new(&tri_shader_al_post);
     postQuad = tri_full_screen_quad_new(postMaterial);
+    fogMaterial = tri_shader_material_new(&tri_shader_al_fog);
+    fogMaterial->toneMapped = false;
+    fogQuad = tri_full_screen_quad_new(fogMaterial);
     post_size();
     TriVector3 dir = tri_vec3_normalize(tri_vec3_sub(sun->position, sun->target->position));
-    tri_shader_material_set_vec3(postMaterial, "sunDir", dir);
+    post_set_vec3("sunDir", dir);
     float k = sunStrength;
-    tri_shader_material_set_vec3(postMaterial, "sunColor", tri_vec3(15.8f * k, 8.29f * k, 3.48f * k));
+    post_set_vec3("sunColor", tri_vec3(15.8f * k, 8.29f * k, 3.48f * k));
     float haze = 0.6f, wb[3] = { 1.0f, 1.0f, 1.0f };
     const char* hz = tri_url_search_param("haze");
     if (hz) haze = (float)atof(hz);
     const char* wbParam = tri_url_search_param("wb");
     if (wbParam) sscanf(wbParam, "%f,%f,%f", &wb[0], &wb[1], &wb[2]);
-    tri_shader_material_set_vec3(postMaterial, "hazeColor", tri_vec3(0.050f * haze, 0.040f * haze, 0.032f * haze));
-    tri_shader_material_set_vec3(postMaterial, "whiteBalance", tri_vec3(wb[0], wb[1], wb[2]));
+    post_set_vec3("hazeColor", tri_vec3(0.050f * haze, 0.040f * haze, 0.032f * haze));
+    post_set_vec3("whiteBalance", tri_vec3(wb[0], wb[1], wb[2]));
     const char* algaeParam = tri_url_search_param("algae");
     tri_shader_material_set_vec4(postMaterial, "basinMin", tri_vec4(-11.6f, -2.95f, -12.6f, algaeParam ? (float)atof(algaeParam) : 1.0f));
-    tri_shader_material_set_vec3(postMaterial, "basinMax", tri_vec3(-1.4f, -0.05f, 12.6f));
+    post_set_vec3("basinMax", tri_vec3(-1.4f, -0.05f, 12.6f));
     /* where Afterlight lays its wet layers: the hall deck, the basin floor */
     const char* wetParam = tri_url_search_param("wet");
     float wetK = wetParam ? (float)atof(wetParam) : 1.0f;
     tri_shader_material_set_vec4(postMaterial, "wetMin0", tri_vec4(-14.5f, -0.25f, -31.5f, 0.75f * wetK));
-    tri_shader_material_set_vec3(postMaterial, "wetMax0", tri_vec3(5.5f, 0.12f, 17.5f));
+    post_set_vec3("wetMax0", tri_vec3(5.5f, 0.12f, 17.5f));
     tri_shader_material_set_vec4(postMaterial, "wetMin1", tri_vec4(-11.5f, -2.95f, -12.5f, 0.9f * wetK));
-    tri_shader_material_set_vec3(postMaterial, "wetMax1", tri_vec3(-1.5f, -2.45f, 12.5f));
+    post_set_vec3("wetMax1", tri_vec3(-1.5f, -2.45f, 12.5f));
     float knob[9] = { 0.003f, 30.0f, 0.10f, 0.012f, 0.55f, 0.012f, 0.035f, 1.0f, 1.0f };
     const char* names[9] = { "density", "maxDistance", "distortion", "fringe", "vignette", "flare", "grain", "shafts", "reflections" };
     for (int i = 0; i < 9; i++) {
         const char* v = tri_url_search_param(names[i]);
-        tri_shader_material_set_float(postMaterial, names[i], v ? (float)atof(v) : knob[i]);
+        post_set_float(names[i], v ? (float)atof(v) : knob[i]);
     }
 }
 
@@ -876,14 +906,14 @@ static void render_post(float delta) {
     tri_shader_material_set_texture(postMaterial, "tScene", sceneTarget->texture);
     tri_shader_material_set_texture(postMaterial, "tDepth", sceneTarget->depthTexture);
     if (sun->shadow->map) tri_shader_material_set_texture(postMaterial, "tShadow", sun->shadow->map->depthTexture);
-    tri_shader_material_set_mat4(postMaterial, "shadowMatrix", &sun->shadow->matrix);
-    tri_shader_material_set_mat4(postMaterial, "projInverse", &cam->projectionMatrixInverse);
-    tri_shader_material_set_mat4(postMaterial, "camWorld", &cam->matrixWorld);
-    tri_shader_material_set_vec3(postMaterial, "camPos", camera->position);
+    post_set_mat4("shadowMatrix", &sun->shadow->matrix);
+    post_set_mat4("projInverse", &cam->projectionMatrixInverse);
+    post_set_mat4("camWorld", &cam->matrixWorld);
+    post_set_vec3("camPos", camera->position);
     TriMatrix4 vp = tri_mat4_multiply(&cam->projectionMatrix, &cam->matrixWorldInverse);
-    tri_shader_material_set_mat4(postMaterial, "viewProj", &vp);
+    post_set_mat4("viewProj", &vp);
     tri_shader_material_set_vec2(postMaterial, "nearFar", tri_vec2(camera->near, camera->far));
-    tri_shader_material_set_float(postMaterial, "time", postTime);
+    post_set_float("time", postTime);
 
     /* where the sun is on screen */
     TriVector3 dir = tri_vec3_normalize(tri_vec3_sub(sun->position, sun->target->position));
@@ -895,6 +925,13 @@ static void render_post(float delta) {
         ss = tri_vec4(ndc.x * 0.5f + 0.5f, ndc.y * 0.5f + 0.5f, 1, 0);
     }
     tri_shader_material_set_vec4(postMaterial, "sunScreen", ss);
+
+    tri_shader_material_set_texture(fogMaterial, "tDepth", sceneTarget->depthTexture);
+    if (sun->shadow->map) tri_shader_material_set_texture(fogMaterial, "tShadow", sun->shadow->map->depthTexture);
+    tri_renderer_set_render_target(renderer, fogTarget);
+    tri_full_screen_quad_render(fogQuad, renderer);
+    tri_renderer_set_render_target(renderer, NULL);
+    tri_shader_material_set_texture(postMaterial, "tFog", fogTarget->texture);
     tri_full_screen_quad_render(postQuad, renderer);
 }
 
