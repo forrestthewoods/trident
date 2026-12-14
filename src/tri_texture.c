@@ -92,7 +92,20 @@ TriTexture* tri__texture_new(void) {
     t->mipmapsAutoUpdate = true;
     t->flipY = true;
     t->version = 1;
+    t->repeat = tri_vec2(1, 1);
+    t->matrixAutoUpdate = true;
+    tri_texture_update_matrix(t);
     return t;
+}
+
+/* three.js Matrix3.setUvTransform */
+void tri_texture_update_matrix(TriTexture* t) {
+    float c = cosf(t->rotation), s = sinf(t->rotation);
+    float sx = t->repeat.x, sy = t->repeat.y, cx = t->center.x, cy = t->center.y;
+    float* e = t->matrix.elements; /* column-major */
+    e[0] = sx * c;  e[3] = sx * s; e[6] = -sx * (c * cx + s * cy) + cx + t->offset.x;
+    e[1] = -sy * s; e[4] = sy * c; e[7] = -sy * (-s * cx + c * cy) + cy + t->offset.y;
+    e[2] = 0;       e[5] = 0;      e[8] = 1;
 }
 
 TriTexture* tri_data_texture_new(const void* data, int width, int height, TriPixelFormat format, TriTextureDataType type) {
@@ -184,6 +197,25 @@ TriTexture* tri_rgbe_loader_load(const char* path) {
     stbi_image_free(pixels);
     t->image.data = half;
     snprintf(t->name, sizeof(t->name), "%s", path);
+    return t;
+}
+
+TriTexture* tri_texture_clone(const TriTexture* src) {
+    if (!src || src->_magic != TRI_MAGIC_TEXTURE || src->_renderTarget) return NULL;
+    TriTexture* t = tri__texture_new();
+    uint32_t id = t->id;
+    *t = *src;
+    t->id = id;
+    t->_gpuImage = t->_gpuView = t->_gpuSampler = 0;
+    t->_gpuVersion = 0;
+    t->_env = NULL;
+    size_t bytes = tri__texel_size(src) * (size_t)src->image.width * (size_t)src->image.height;
+    t->image.data = NULL;
+    if (src->image.data && bytes) {
+        t->image.data = tri__alloc(bytes);
+        memcpy(t->image.data, src->image.data, bytes);
+    }
+    t->needsUpdate = true;
     return t;
 }
 

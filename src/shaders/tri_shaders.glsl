@@ -34,6 +34,14 @@ layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec2 uv;
 layout(location=3) in vec4 color;
+// uv1 takes the first location after each variant's attributes (sokol wants them contiguous)
+#if defined(USE_INSTANCING)
+layout(location=9) in vec2 uv1;
+#elif defined(USE_SKINNING)
+layout(location=6) in vec2 uv1;
+#else
+layout(location=4) in vec2 uv1;
+#endif
 
 #ifdef USE_INSTANCING
 layout(location=4) in vec4 instanceMatrix0;
@@ -67,6 +75,7 @@ mat4 getBoneMatrix(float i) {
 out vec3 vNormal;
 out vec3 vViewPosition;
 out vec2 vUv;
+out vec2 vUv1;
 out vec4 vColor;
 out vec3 vWorldPosition;
 
@@ -106,6 +115,7 @@ void main() {
     vWorldPosition = worldPosition.xyz;
     vNormal = mat3(normalMatrix) * objectNormal;
     vUv = uv;
+    vUv1 = uv1;
     gl_Position = projectionMatrix * mvPosition;
 }
 @end
@@ -161,6 +171,10 @@ layout(binding=1) uniform fs_material {
     vec4 output0;        // x: vertexColors, y: toneMapping, z: toneMappingExposure, w: sRGB output
     vec4 fogColor;       // rgb: color (output space), a: fog type (0 none, 1 linear, 2 exp2)
     vec4 fogParams;      // x: near, y: far, z: density, w: envMap max mip
+    vec4 lightMapParams; // x: lightMap present, y: lightMapIntensity
+    // per map (map, normalMap, roughnessMap, metalnessMap, aoMap, emissiveMap, lightMap):
+    // two rows of texture.matrix; row 0 .w is texture.channel (0 uv, 1 uv1)
+    vec4 uvTransform[14];
 };
 
 layout(binding=2) uniform fs_lights {
@@ -199,6 +213,7 @@ layout(binding=9) uniform texture2D shadowMap1;
 // VSMShadowMap: blurred (mean, std dev) maps
 layout(binding=11) uniform texture2D shadowVSM0;
 layout(binding=12) uniform texture2D shadowVSM1;
+layout(binding=13) uniform texture2D lightMap;
 
 layout(binding=0) uniform sampler mapSampler;
 layout(binding=1) uniform sampler normalMapSampler;
@@ -211,10 +226,12 @@ layout(binding=7) uniform sampler dfgSampler;
 @sampler_type shadowSampler comparison
 layout(binding=8) uniform sampler shadowSampler;
 layout(binding=10) uniform sampler vsmSampler;
+layout(binding=11) uniform sampler lightMapSampler;
 
 in vec3 vNormal;
 in vec3 vViewPosition;
 in vec2 vUv;
+in vec2 vUv1;
 in vec4 vColor;
 in vec3 vWorldPosition;
 
@@ -443,9 +460,31 @@ vec4 finalizeColor(vec4 color) {
 
 // ---- inputs ------------------------------------------------------------------------
 
+// uv_vertex: (mapTransform * vec3(MAP_UV, 1)).xy, done per fragment (the transform is affine,
+// so this equals the interpolated vertex result)
+#define UV_MAP 0
+#define UV_NORMAL 1
+#define UV_ROUGHNESS 2
+#define UV_METALNESS 3
+#define UV_AO 4
+#define UV_EMISSIVE 5
+#define UV_LIGHT 6
+vec2 mapUv(int i) {
+    vec4 r0 = uvTransform[i * 2];
+    vec4 r1 = uvTransform[i * 2 + 1];
+    vec3 base = vec3(r0.w > 0.5 ? vUv1 : vUv, 1.0);
+    return vec2(dot(r0.xyz, base), dot(r1.xyz, base));
+}
+
+// lightmap_pars_fragment: baked irradiance
+vec3 getLightMapIrradiance() {
+    if (lightMapParams.x < 0.5) return vec3(0.0);
+    return texture(sampler2D(lightMap, lightMapSampler), mapUv(UV_LIGHT)).rgb * lightMapParams.y;
+}
+
 vec4 getDiffuseColor() {
     vec4 diffuseColor = diffuse;
-    if (maps0.x > 0.5) diffuseColor *= texture(sampler2D(map, mapSampler), vUv);
+    if (maps0.x > 0.5) diffuseColor *= texture(sampler2D(map, mapSampler), mapUv(UV_MAP));
     if (output0.x > 0.5) diffuseColor *= vColor;
     else diffuseColor.rgb *= vColor.rgb; // instance colors arrive through vColor too
     if (maps1.w > 0.0 && diffuseColor.a < maps1.w) discard;
@@ -484,12 +523,13 @@ vec3 getNormal(out vec3 geometryNormal) {
     }
     geometryNormal = n;
     if (maps0.y > 0.5) {
-        mat3 tbn = getTangentFrame(-vViewPosition, n, vUv);
+        vec2 normalUv = mapUv(UV_NORMAL);
+        mat3 tbn = getTangentFrame(-vViewPosition, n, normalUv);
         if (shading.w > 1.5) {
             tbn[0] *= faceDirection;
             tbn[1] *= faceDirection;
         }
-        vec3 mapN = texture(sampler2D(normalMap, normalMapSampler), vUv).xyz * 2.0 - 1.0;
+        vec3 mapN = texture(sampler2D(normalMap, normalMapSampler), normalUv).xyz * 2.0 - 1.0;
         mapN.xy *= shading.xy;
         n = normalize(tbn * mapN);
     }
@@ -498,13 +538,13 @@ vec3 getNormal(out vec3 geometryNormal) {
 
 vec3 getEmissive() {
     vec3 e = emissive.rgb;
-    if (maps1.y > 0.5) e *= texture(sampler2D(emissiveMap, emissiveMapSampler), vUv).rgb;
+    if (maps1.y > 0.5) e *= texture(sampler2D(emissiveMap, emissiveMapSampler), mapUv(UV_EMISSIVE)).rgb;
     return e;
 }
 
 float getAmbientOcclusion() {
     if (maps1.x < 0.5) return 1.0;
-    return (texture(sampler2D(aoMap, aoMapSampler), vUv).r - 1.0) * pbr.z + 1.0;
+    return (texture(sampler2D(aoMap, aoMapSampler), mapUv(UV_AO)).r - 1.0) * pbr.z + 1.0;
 }
 
 // ---- punctual lights -------------------------------------------------------------------
@@ -563,7 +603,7 @@ vec3 shadeClassic(vec4 diffuseColor, vec3 normal, bool useSpecular) {
             if (useSpecular) directSpecular += irradiance * BRDF_BlinnPhong(light.direction, viewDir, normal, specular.rgb, specular.a);
         }
     }
-    vec3 indirectDiffuse = getIndirectIrradiance(normal) * BRDF_Lambert(diffuseColor.rgb);
+    vec3 indirectDiffuse = (getIndirectIrradiance(normal) + getLightMapIrradiance()) * BRDF_Lambert(diffuseColor.rgb);
     indirectDiffuse *= getAmbientOcclusion();
     return directDiffuse + indirectDiffuse + directSpecular + getEmissive();
 }
@@ -577,7 +617,9 @@ vec3 shadeClassic(vec4 diffuseColor, vec3 normal, bool useSpecular) {
 @include_block fs_common
 void main() {
     vec4 diffuseColor = getDiffuseColor();
-    vec3 outgoingLight = diffuseColor.rgb * getAmbientOcclusion();
+    // accumulation (baked indirect lighting only)
+    vec3 indirectDiffuse = lightMapParams.x > 0.5 ? getLightMapIrradiance() * RECIPROCAL_PI : vec3(1.0);
+    vec3 outgoingLight = indirectDiffuse * getAmbientOcclusion() * diffuseColor.rgb;
     frag_color = finalizeColor(vec4(outgoingLight, diffuseColor.a));
 }
 @end
@@ -611,8 +653,8 @@ void main() {
 
     float roughnessFactor = pbr.x;
     float metalnessFactor = pbr.y;
-    if (maps0.z > 0.5) roughnessFactor *= texture(sampler2D(roughnessMap, roughnessMapSampler), vUv).g;
-    if (maps0.w > 0.5) metalnessFactor *= texture(sampler2D(metalnessMap, metalnessMapSampler), vUv).b;
+    if (maps0.z > 0.5) roughnessFactor *= texture(sampler2D(roughnessMap, roughnessMapSampler), mapUv(UV_ROUGHNESS)).g;
+    if (maps0.w > 0.5) metalnessFactor *= texture(sampler2D(metalnessMap, metalnessMapSampler), mapUv(UV_METALNESS)).b;
 
     // lights_physical_fragment
     vec3 dxy = max(abs(dFdx(nonPerturbedNormal)), abs(dFdy(nonPerturbedNormal)));
@@ -648,7 +690,7 @@ void main() {
     }
 
     // indirect light: ambient / hemisphere irradiance, plus the environment map
-    vec3 irradiance = getIndirectIrradiance(normal);
+    vec3 irradiance = getIndirectIrradiance(normal) + getLightMapIrradiance();
     vec3 iblIrradiance = vec3(0.0);
     vec3 radiance = vec3(0.0);
     if (maps1.z > 0.5) {

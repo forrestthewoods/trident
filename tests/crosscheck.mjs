@@ -313,6 +313,16 @@ geoNoGroups('torus', new THREE.TorusGeometry(2, 0.5, 6, 10, 5.0));
     skel.update();
     put('skeleton_bone_matrices', Array.from(skel.boneMatrices));
   }
+  {
+    const t = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+    t.offset.set(0.1, 0.25); t.repeat.set(2, 3); t.rotation = 0.3; t.center.set(0.5, 0.5);
+    t.updateMatrix();
+    put('texture_uv_matrix', Array.from(t.matrix.elements));
+    const c = t.clone();
+    c.rotation = -1.2; c.center.set(0.2, 0.9); c.repeat.set(-1, 0.5);
+    c.updateMatrix();
+    put('texture_uv_matrix_clone', Array.from(c.matrix.elements));
+  }
 }
 
 // ---- compare ----

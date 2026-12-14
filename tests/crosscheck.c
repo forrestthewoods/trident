@@ -481,6 +481,20 @@ int main(void) {
         tri_object3d_free(aroot);
     }
 
+    /* Texture.updateMatrix (setUvTransform) */
+    {
+        TriTexture* t = tri_data_texture_new(NULL, 1, 1, TRI_RGBA_FORMAT, TRI_UNSIGNED_BYTE_TYPE);
+        t->offset = tri_vec2(0.1f, 0.25f); t->repeat = tri_vec2(2, 3); t->rotation = 0.3f; t->center = tri_vec2(0.5f, 0.5f);
+        tri_texture_update_matrix(t);
+        out_floats("texture_uv_matrix", t->matrix.elements, 9);
+        TriTexture* c = tri_texture_clone(t);
+        c->rotation = -1.2f; c->center = tri_vec2(0.2f, 0.9f); c->repeat = tri_vec2(-1, 0.5f);
+        tri_texture_update_matrix(c);
+        out_floats("texture_uv_matrix_clone", c->matrix.elements, 9);
+        tri_texture_dispose(c);
+        tri_texture_dispose(t);
+    }
+
     printf("\n}\n");
 
     tri_object3d_free(ho);

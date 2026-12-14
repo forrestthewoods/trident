@@ -83,13 +83,46 @@ static TriWrapping tri__gltf_wrap(int gl) {
 
 static char* tri__gltf_dirname(const char* path);
 
+/* GLTFLoader.assignTexture (texCoord > 0 clones with channel) and
+   GLTFTextureTransformExtension.extendTexture (KHR_texture_transform) */
+static TriTexture* tri__gltf_texture_view(TriGLTFBuilder* b, const cgltf_texture_view* view, TriTexture* t) {
+    if (view->texcoord > 0) {
+        t = tri_texture_clone(t);
+        t->channel = view->texcoord;
+        tri__gltf_push((void***)&b->out->_textures, &b->out->_textureCount, t);
+    }
+    if (!view->has_transform) return t;
+    const cgltf_texture_transform* tr = &view->transform;
+    bool texCoordSame = !tr->has_texcoord || tr->texcoord == t->channel;
+    bool identity = tr->offset[0] == 0 && tr->offset[1] == 0 && tr->rotation == 0 && tr->scale[0] == 1 && tr->scale[1] == 1;
+    if (texCoordSame && identity) return t;
+    t = tri_texture_clone(t);
+    tri__gltf_push((void***)&b->out->_textures, &b->out->_textureCount, t);
+    if (tr->has_texcoord) t->channel = tr->texcoord;
+    t->offset = tri_vec2(tr->offset[0], tr->offset[1]);
+    t->rotation = tr->rotation;
+    t->repeat = tri_vec2(tr->scale[0], tr->scale[1]);
+    if (tr->rotation != 0) {
+        /* glTF orders the transform T * R * S, three.js T * S * R: set the matrix directly */
+        float c = cosf(t->rotation), s = sinf(t->rotation);
+        float* e = t->matrix.elements;
+        e[0] = t->repeat.x * c;  e[3] = t->repeat.y * s; e[6] = t->offset.x;
+        e[1] = -t->repeat.x * s; e[4] = t->repeat.y * c; e[7] = t->offset.y;
+        e[2] = 0; e[5] = 0; e[8] = 1;
+        t->matrixAutoUpdate = false;
+    } else {
+        tri_texture_update_matrix(t);
+    }
+    return t;
+}
+
 static TriTexture* tri__gltf_texture(TriGLTFBuilder* b, const cgltf_texture_view* view, TriColorSpace colorSpace) {
     const cgltf_texture* tex = view->texture;
     /* EXT_texture_webp: three.js's GLTFLoader prefers the WebP source when the browser supports it */
     if (!tex || (!tex->image && !tex->webp_image)) return NULL;
     size_t index = (size_t)(tex - b->data->textures);
     int slot = (int)index * 2 + (colorSpace == TRI_SRGB_COLOR_SPACE ? 1 : 0);
-    if (b->textureCache[slot]) return b->textureCache[slot];
+    if (b->textureCache[slot]) return tri__gltf_texture_view(b, view, b->textureCache[slot]);
     const cgltf_image* img = tex->webp_image ? tex->webp_image : tex->image;
     TriTexture* t = NULL;
     if (img->buffer_view) {
@@ -130,11 +163,9 @@ static TriTexture* tri__gltf_texture(TriGLTFBuilder* b, const cgltf_texture_view
     t->wrapS = tri__gltf_wrap(s ? s->wrap_s : 10497);
     t->wrapT = tri__gltf_wrap(s ? s->wrap_t : 10497);
     if (tex->name) snprintf(t->name, sizeof(t->name), "%s", tex->name);
-    if (view->texcoord != 0) TRI_LOG_WARN("GLTFLoader: texCoord %d is not supported (uses uv)", view->texcoord);
-    if (view->has_transform) TRI_LOG_WARN("GLTFLoader: KHR_texture_transform is not supported yet");
     b->textureCache[slot] = t;
     tri__gltf_push((void***)&b->out->_textures, &b->out->_textureCount, t);
-    return t;
+    return tri__gltf_texture_view(b, view, t);
 }
 
 /* GLTFLoader.loadMaterial */

@@ -446,6 +446,14 @@ typedef struct TriTexture {
     bool               flipY;        /* applied when the image is first uploaded */
     bool               needsUpdate;  /* set after changing image.data */
     int                version;
+    /* uv transform (three.js Texture.offset/repeat/rotation/center/matrix) */
+    TriVector2         offset;       /* default (0, 0) */
+    TriVector2         repeat;       /* default (1, 1) */
+    TriVector2         center;       /* default (0, 0) */
+    float              rotation;     /* radians, around center */
+    bool               matrixAutoUpdate; /* default true: matrix is rebuilt from the four above */
+    TriMatrix3         matrix;       /* uv transform; elements are column-major like three.js */
+    int                channel;      /* uv set: 0 = "uv", 1 = "uv1" */
     /* internal */
     struct TriRenderTarget* _renderTarget; /* set when this is a render target's texture */
     int                _depthTexture;      /* 1 when this is a render target's depth texture */
@@ -456,6 +464,8 @@ typedef struct TriTexture {
 
 /* new THREE.DataTexture(data, width, height, format, type). The data is copied;
    pass NULL for zeros. RGBA_FORMAT with UNSIGNED_BYTE, HALF_FLOAT (uint16) or FLOAT. */
+/* texture.updateMatrix(): matrix = setUvTransform(offset, repeat, rotation, center) */
+void        tri_texture_update_matrix(TriTexture* texture);
 TriTexture* tri_data_texture_new(const void* data, int width, int height, TriPixelFormat format, TriTextureDataType type);
 /* TextureLoader: PNG, JPEG, BMP, TGA, GIF (first frame). flipY = true like three.js.
    The color space is left as NO_COLOR_SPACE: set SRGB for color maps, as three.js wants. */
@@ -466,6 +476,8 @@ TriTexture* tri_texture_loader_load_memory(const void* bytes, size_t size);
 TriTexture* tri_rgbe_loader_load(const char* path);
 /* UltraHDRLoader: JPEG with an HDR gain map (.hdr.jpg), as HALF_FLOAT RGBA with mipmaps. */
 TriTexture* tri_ultrahdr_loader_load(const char* path);
+/* texture.clone(): copies the settings and the image data */
+TriTexture* tri_texture_clone(const TriTexture* texture);
 void        tri_texture_dispose(TriTexture* texture);
 
 /* Render targets (three.js WebGLRenderTarget). */
@@ -568,6 +580,8 @@ typedef struct TriMeshBasicMaterial {
     TriTexture* map;
     TriTexture* aoMap;
     float       aoMapIntensity;  /* default 1 */
+    TriTexture* lightMap;        /* baked irradiance; usually texture.channel = 1 (uv1) */
+    float       lightMapIntensity; /* default 1 */
 } TriMeshBasicMaterial;
 
 typedef struct TriMeshLambertMaterial {
@@ -581,6 +595,8 @@ typedef struct TriMeshLambertMaterial {
     TriVector2  normalScale;     /* default (1, 1) */
     TriTexture* aoMap;
     float       aoMapIntensity;
+    TriTexture* lightMap;        /* baked irradiance; usually texture.channel = 1 (uv1) */
+    float       lightMapIntensity; /* default 1 */
 } TriMeshLambertMaterial;
 
 typedef struct TriMeshPhongMaterial {
@@ -596,6 +612,8 @@ typedef struct TriMeshPhongMaterial {
     TriVector2  normalScale;
     TriTexture* aoMap;
     float       aoMapIntensity;
+    TriTexture* lightMap;        /* baked irradiance; usually texture.channel = 1 (uv1) */
+    float       lightMapIntensity; /* default 1 */
 } TriMeshPhongMaterial;
 
 typedef struct TriMeshNormalMaterial {
@@ -627,6 +645,8 @@ typedef struct TriMeshStandardMaterial {
     TriTexture* emissiveMap;
     TriTexture* envMap;           /* overrides scene.environment */
     float       envMapIntensity;  /* default 1 */
+    TriTexture* lightMap;        /* baked irradiance; usually texture.channel = 1 (uv1) */
+    float       lightMapIntensity; /* default 1 */
 } TriMeshStandardMaterial;
 
 /* ShaderMaterial. three.js takes GLSL strings at runtime; trident compiles them ahead of time
@@ -1048,6 +1068,10 @@ typedef enum TriShadowMapType {
 typedef struct TriRendererParameters {
     bool antialias;  /* default false, like three.js */
     bool alpha;      /* reserved */
+    /* outputBufferType: HALF_FLOAT (or FLOAT) renders the scene into an internal HDR target and
+       applies tone mapping and the output color space in a final pass, after the effects given
+       to tri_renderer_set_effects. 0 means UNSIGNED_BYTE (the default: tone map per material). */
+    TriTextureDataType outputBufferType;
 } TriRendererParameters;
 
 /* WebGLRenderer. Fields mirror three.js and may be set directly. */
@@ -1085,6 +1109,11 @@ float    tri_renderer_get_clear_alpha(TriRenderer* renderer);
 void     tri_renderer_set_clear_alpha(TriRenderer* renderer, float alpha);
 void  tri_renderer_set_title(TriRenderer* renderer, const char* title); /* window title (desktop) */
 void  tri_renderer_render(TriRenderer* renderer, void* scene, void* camera);
+/* renderer.setEffects( [ pass, ... ] ): post-processing applied to the HDR scene buffer when
+   rendering to the screen. Needs outputBufferType HALF_FLOAT or FLOAT. The array is copied;
+   the passes are not owned. If the first pass is a RenderPass it renders the scene itself.
+   Tone mapping and color space conversion are applied after the last effect (no OutputPass). */
+void  tri_renderer_set_effects(TriRenderer* renderer, void* const* passes, int count);
 /* renderer.setRenderTarget(target): NULL renders to the screen. */
 void  tri_renderer_set_render_target(TriRenderer* renderer, TriRenderTarget* target);
 TriRenderTarget* tri_renderer_get_render_target(TriRenderer* renderer);
@@ -1540,6 +1569,24 @@ typedef struct TriUnrealBloomPass {
     struct TriUnrealBloomState* _state;
 } TriUnrealBloomPass;
 TriUnrealBloomPass* tri_unreal_bloom_pass_new(TriVector2 resolution, float strength, float radius, float threshold);
+
+/* AutoExposurePass (trident addon, not in three.js): meters the HDR input on the GPU (average
+   log2 luminance, center weighted), adapts over time like an eye, and scales the image so the
+   adapted average lands on `key`. Put it before tone mapping: in tri_renderer_set_effects with
+   outputBufferType HALF_FLOAT, or before an OutputPass in an EffectComposer. */
+typedef struct TriAutoExposurePass {
+    TRI_PASS_FIELDS;
+    float key;           /* target average luminance (middle grey), default 0.18 */
+    float compensation;  /* exposure compensation in EV (stops), default 0 */
+    float minLuminance;  /* metered average is clamped to [min, max]: default 0.01 */
+    float maxLuminance;  /* default 64 */
+    float speedUp;       /* adaptation rate toward a brighter scene, 1/seconds, default 2.5 */
+    float speedDown;     /* toward a darker scene, default 1 */
+    float centerWeight;  /* 0 = average, 1 = strongly center weighted; default 0.5 */
+    bool  reset;         /* set to jump straight to the metered exposure on the next frame */
+    struct TriAutoExposureState* _state;
+} TriAutoExposurePass;
+TriAutoExposurePass* tri_auto_exposure_pass_new(void);
 
 /* OutputPass: tone mapping and output color space conversion of the renderer's settings. */
 typedef struct TriOutputPass {

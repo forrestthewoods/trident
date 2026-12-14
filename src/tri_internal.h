@@ -67,6 +67,8 @@ TriRenderTarget* tri__environment_pmrem(TriRenderer* renderer, TriTexture* textu
 
 /* Textures (tri_texture.c) */
 TriTexture* tri__texture_new(void);
+const TriPassMethods* tri__output_pass_vtable(void);
+const TriPassMethods* tri__render_pass_vtable(void);
 uint16_t    tri__f32_to_f16(float f);
 float       tri__f16_to_f32(uint16_t h);
 size_t      tri__texel_size(const TriTexture* t); /* bytes per texel */

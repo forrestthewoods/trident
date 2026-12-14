@@ -36,6 +36,7 @@ TriMeshBasicMaterial* tri_mesh_basic_material_new(void) {
     TriMeshBasicMaterial* m = (TriMeshBasicMaterial*)tri__material_new(sizeof(TriMeshBasicMaterial), TRI_MESH_BASIC_MATERIAL, "MeshBasicMaterial");
     m->color = tri_color_rgb(1, 1, 1);
     m->aoMapIntensity = 1;
+    m->lightMapIntensity = 1;
     m->fog = true;
     return m;
 }
@@ -47,6 +48,7 @@ TriMeshLambertMaterial* tri_mesh_lambert_material_new(void) {
     m->emissiveIntensity = 1;
     m->normalScale = tri_vec2(1, 1);
     m->aoMapIntensity = 1;
+    m->lightMapIntensity = 1;
     return m;
 }
 
@@ -59,6 +61,7 @@ TriMeshPhongMaterial* tri_mesh_phong_material_new(void) {
     m->shininess = 30;
     m->normalScale = tri_vec2(1, 1);
     m->aoMapIntensity = 1;
+    m->lightMapIntensity = 1;
     return m;
 }
 
@@ -83,6 +86,7 @@ TriMeshStandardMaterial* tri_mesh_standard_material_new(void) {
     m->metalness = 0;
     m->normalScale = tri_vec2(1, 1);
     m->aoMapIntensity = 1;
+    m->lightMapIntensity = 1;
     m->emissive = tri_color_rgb(0, 0, 0);
     m->emissiveIntensity = 1;
     m->envMapIntensity = 1;

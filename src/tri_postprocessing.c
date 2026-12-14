@@ -101,6 +101,7 @@ static void tri__render_pass_render(TriPass* pass, TriRenderer* renderer, TriRen
 }
 
 static const TriPassMethods tri__render_pass_methods = { tri__render_pass_render, NULL, NULL };
+const TriPassMethods* tri__render_pass_vtable(void) { return &tri__render_pass_methods; }
 
 TriRenderPass* tri_render_pass_new(void* scene, void* camera) {
     TriRenderPass* p = (TriRenderPass*)tri__alloc(sizeof(TriRenderPass));
@@ -410,6 +411,8 @@ static void tri__output_pass_dispose(TriPass* pass) {
 }
 
 static const TriPassMethods tri__output_pass_methods = { tri__output_pass_render, NULL, tri__output_pass_dispose };
+
+const TriPassMethods* tri__output_pass_vtable(void) { return &tri__output_pass_methods; }
 
 TriOutputPass* tri_output_pass_new(void) {
     TriOutputPass* p = (TriOutputPass*)tri__alloc(sizeof(TriOutputPass));
