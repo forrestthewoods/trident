@@ -47,7 +47,8 @@ for dir in examples/*/; do
     ASSETS=""
     if [ -f "$dir"assets.txt ]; then
         while IFS= read -r asset || [ -n "$asset" ]; do
-            [ -n "$asset" ] && ASSETS="$ASSETS --embed-file assets/$asset@$asset"
+            # fetched content (e.g. assets/afterlight) may be absent: the example then says so at runtime
+            [ -n "$asset" ] && [ -f "assets/$asset" ] && ASSETS="$ASSETS --embed-file assets/$asset@$asset"
         done < "$dir"assets.txt
     fi
     emcc $CFLAGS "$dir"main.c "$OUT/libtrident.a" $LDFLAGS $ASSETS -o "$OUT/$name.html"

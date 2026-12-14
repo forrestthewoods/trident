@@ -87,3 +87,12 @@ void* tri__read_file(const char* path, size_t* size) {
     TRI_LOG_ERROR("could not read file '%s'", path);
     return NULL;
 }
+
+void* tri_file_loader_load(const char* path, size_t* size) {
+    size_t n = 0;
+    void* data = tri__read_file(path, &n);
+    if (size) *size = data ? n : 0;
+    return data;
+}
+
+void tri_file_free(void* data) { free(data); }

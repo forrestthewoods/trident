@@ -103,3 +103,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
+
+## Afterlight content (examples/afterlight)
+
+`examples/afterlight` renders content from Afterlight, "Piscine des Ormes"
+(https://afterlight-piscine-des-ormes.openai.chatgpt.site/): its layout charts, baked light atlas
+and surface textures. Its author has said anyone may use the Afterlight content. The content is
+not stored in this repository; `tools/afterlight/fetch_content.py` downloads it into
+`assets/afterlight/` (git-ignored). No Afterlight code or shaders are used: trident's code is its own.

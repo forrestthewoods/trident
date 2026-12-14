@@ -374,6 +374,11 @@ TriExtrudeGeometryOptions tri_extrude_geometry_options(void);
 TriBufferGeometry* tri_extrude_geometry_new(TriShape* shape, const TriExtrudeGeometryOptions* options);
 TriBufferGeometry* tri_extrude_geometry_new_multi(TriShape* const* shapes, int count, const TriExtrudeGeometryOptions* options);
 
+/* FileLoader with responseType 'arraybuffer': the whole file, or NULL. Paths resolve like every
+   loader (executable dir, assets/, the web build's preloaded files). Free with tri_file_free. */
+void* tri_file_loader_load(const char* path, size_t* size);
+void  tri_file_free(void* data);
+
 /* BufferGeometryLoader: loads three.js's BufferGeometry JSON format (as written by
    geometry.toJSON()). Returns NULL on failure. Paths are relative to the executable
    (desktop) or the preloaded file system (web). */
