@@ -341,6 +341,7 @@ static TriLightShadow* tri__light_shadow_new(TriCamera* camera) {
     s->radius = 1;
     s->intensity = 1;
     s->focus = 1;
+    s->blurSamples = 8;
     s->autoUpdate = true;
     s->needsUpdate = false;
     s->matrix = tri_mat4_identity();
@@ -406,6 +407,8 @@ void tri_object3d_free(void* object) {
         TriLightShadow* s = ((TriLight*)o)->shadow;
         if (s->camera) tri_object3d_free(s->camera);
         if (s->map) tri_render_target_dispose(s->map);
+        if (s->mapPass) tri_render_target_dispose(s->mapPass);
+        if (s->_mapDepth) tri_render_target_dispose(s->_mapDepth);
         tri__free(s);
     }
     if (o->objectType == TRI_CAMERA_HELPER || o->objectType == TRI_SKELETON_HELPER) {

@@ -17,6 +17,7 @@
 #include "shaders/tri_shaders.glsl.h"
 #include "shaders/materials/clear_depth.glsl.h"
 #include "shaders/materials/environment.glsl.h"
+#include "shaders/materials/vsm.glsl.h"
 #include "tri_dfg_lut.h"
 
 /* -------------------------------------------------------------------------- */
@@ -162,6 +163,11 @@ typedef struct TriRendererInternal {
     TriBufferGeometry* bgGeometry;
     TriShaderMaterial* bgMaterial;
     TriMesh*           bgMesh;
+    /* VSMShadowMap blur (WebGLShadowMap's fullScreenMesh and shadowMaterialVertical/Horizontal) */
+    TriBufferGeometry* vsmGeometry;
+    TriShaderMaterial* vsmVertical;
+    TriShaderMaterial* vsmHorizontal;
+    TriMesh*           vsmMesh;
 } TriRendererInternal;
 
 static TriRenderer* tri__renderer; /* only one renderer is supported */
@@ -1403,7 +1409,8 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
     memset(&key, 0, sizeof(key));
     key.program = (uint8_t)(kind * TRI_VARIANT_COUNT + variant);
     TriSide side = m->side;
-    if (ctx->depthOnly) side = m->side == TRI_FRONT_SIDE ? TRI_BACK_SIDE : (m->side == TRI_BACK_SIDE ? TRI_FRONT_SIDE : TRI_DOUBLE_SIDE);
+    /* shadow pass: PCF renders the opposite side (three.js shadowSide), VSM the material's side */
+    if (ctx->depthOnly && r->shadowMap.type != TRI_VSM_SHADOW_MAP) side = m->side == TRI_FRONT_SIDE ? TRI_BACK_SIDE : (m->side == TRI_BACK_SIDE ? TRI_FRONT_SIDE : TRI_DOUBLE_SIDE);
     key.cull = (uint8_t)(side == TRI_FRONT_SIDE ? SG_CULLMODE_BACK : (side == TRI_BACK_SIDE ? SG_CULLMODE_FRONT : SG_CULLMODE_NONE));
     if (!ctx->depthOnly) {
         if (m->blending == TRI_ADDITIVE_BLENDING) key.blending = m->premultipliedAlpha ? 3 : 2;
@@ -1477,6 +1484,13 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
             bind.views[VIEW_shadowMap0 + s] = (sg_view){ map->depthTexture->_gpuView };
     }
     bind.samplers[SMP_shadowSampler] = r->shadowMap.type == TRI_BASIC_SHADOW_MAP ? in->shadowSamplerNearest : in->shadowSampler;
+    bind.views[VIEW_shadowVSM0] = in->whiteView;
+    bind.views[VIEW_shadowVSM1] = in->whiteView;
+    for (int s = 0; s < in->shadowCount && !ctx->depthOnly && r->shadowMap.type == TRI_VSM_SHADOW_MAP; s++) {
+        TriRenderTarget* map = in->shadowLights[s].shadow->map;
+        if (map && map->texture && map->texture->_gpuView) bind.views[VIEW_shadowVSM0 + s] = (sg_view){ map->texture->_gpuView };
+    }
+    bind.samplers[SMP_vsmSampler] = in->linearSampler;
     bind.views[VIEW_boneTexture] = skinned ? tri__bone_view(in, skinned->skeleton) : in->boneView;
     bind.samplers[SMP_boneSampler] = in->nearestSampler;
     sg_apply_bindings(&bind);
@@ -1863,16 +1877,17 @@ static void tri__draw_background(TriRenderer* r, TriScene* scene, const TriCamer
 /* Shadows (three.js WebGLShadowMap, PCF)                                      */
 /* -------------------------------------------------------------------------- */
 
-static void tri__collect_casters(TriRendererInternal* in, TriObject3D* o) {
+static void tri__collect_casters(TriRendererInternal* in, TriObject3D* o, bool vsm) {
     if (!o->visible) return;
-    if (tri__is_mesh(o) && o->castShadow) {
+    /* VSM also renders receivers, so their own depth is part of the blurred distribution */
+    if (tri__is_mesh(o) && (o->castShadow || (vsm && o->receiveShadow))) {
         TriMesh* mesh = (TriMesh*)o;
         if (mesh->geometry && mesh->material && mesh->material->visible) {
             TriRenderItem item = { mesh, mesh->material, TRI_KIND_DEPTH, 0, o->renderOrder, in->itemOrder++ };
             tri__push_item(&in->opaque, &in->opaqueCount, &in->opaqueCap, item);
         }
     }
-    for (int i = 0; i < o->childrenCount; i++) tri__collect_casters(in, o->children[i]);
+    for (int i = 0; i < o->childrenCount; i++) tri__collect_casters(in, o->children[i], vsm);
 }
 
 static void tri__update_shadow_camera(TriShadowLight* sl) {
@@ -1906,14 +1921,82 @@ static void tri__update_shadow_camera(TriShadowLight* sl) {
     shadow->matrix = tri_mat4_multiply(&bias, &projScreen);
 }
 
+static TriRenderTarget* tri__shadow_target(TriRenderTarget* rt, int w, int h, const TriRenderTargetOptions* o) {
+    if (!rt) return tri_render_target_new(w, h, o);
+    tri_render_target_set_size(rt, w, h);
+    return rt;
+}
+
+/* WebGLShadowMap.VSMPass: blur the captured depth into (mean, std dev), vertically into
+   shadow.mapPass, then horizontally into shadow.map. */
+static void tri__vsm_pass(TriRenderer* r, TriLightShadow* shadow) {
+    TriRendererInternal* in = TRI_R(r);
+    if (!in->vsmMesh) {
+        in->vsmGeometry = tri_plane_geometry_new(2, 2, 1, 1);
+        in->vsmVertical = tri_shader_material_new(&tri_shader_vsm_vertical);
+        in->vsmHorizontal = tri_shader_material_new(&tri_shader_vsm_horizontal);
+        TriShaderMaterial* ms[2] = { in->vsmVertical, in->vsmHorizontal };
+        for (int i = 0; i < 2; i++) {
+            ms[i]->depthTest = false;
+            ms[i]->depthWrite = false;
+            ms[i]->toneMapped = false;
+        }
+        in->vsmMesh = tri_mesh_new(in->vsmGeometry, in->vsmVertical);
+        in->vsmMesh->frustumCulled = false;
+    }
+    int w = shadow->map->width, h = shadow->map->height;
+    TriDrawContext ctx = { shadow->camera, NULL, false, false };
+    TriShaderMaterial* passes[2] = { in->vsmVertical, in->vsmHorizontal };
+    TriTexture* inputs[2] = { shadow->_mapDepth->texture, shadow->mapPass->texture };
+    TriRenderTarget* outputs[2] = { shadow->mapPass, shadow->map };
+    for (int i = 0; i < 2; i++) {
+        TriShaderMaterial* m = passes[i];
+        tri_shader_material_set_texture(m, "shadow_pass", inputs[i]);
+        tri_shader_material_set_vec2(m, "resolution", tri_vec2((float)w, (float)h));
+        tri_shader_material_set_float(m, "radius", shadow->radius);
+        tri_shader_material_set_float(m, "samples", (float)shadow->blurSamples);
+        tri__begin_pass(in, outputs[i], true, tri_color_rgb(0, 0, 0), 0);
+        tri__apply_viewport(in);
+        TriRenderItem item = { in->vsmMesh, (TriMaterial*)m, TRI_KIND_BASIC, 0, 0, 0 };
+        tri__draw_item(r, &item, &ctx);
+        tri__end_pass(in);
+        tri_shader_material_set_texture(m, "shadow_pass", NULL);
+    }
+}
+
 static void tri__render_shadows(TriRenderer* r, TriObject3D* scene) {
     TriRendererInternal* in = TRI_R(r);
     bool update = r->shadowMap.autoUpdate || r->shadowMap.needsUpdate;
+    bool vsm = r->shadowMap.type == TRI_VSM_SHADOW_MAP;
     for (int s = 0; s < in->shadowCount; s++) {
         TriShadowLight* sl = &in->shadowLights[s];
         TriLightShadow* shadow = sl->shadow;
         int w = (int)shadow->mapSize.x, h = (int)shadow->mapSize.y;
+        bool isVsmMap = shadow->map && shadow->map->options.type == TRI_HALF_FLOAT_TYPE && shadow->map->options.format == TRI_RG_FORMAT;
+        if (shadow->map && isVsmMap != vsm) {
+            /* shadowMap.type changed: recreate the maps */
+            tri_render_target_dispose(shadow->map);
+            shadow->map = NULL;
+        }
         if (!shadow->map) {
+            /* WebGLShadowMap: shadow.camera.updateProjectionMatrix() when the map is (re)created */
+            tri_camera_update_projection_matrix(shadow->camera);
+        }
+        if (vsm) {
+            /* map / mapPass: RG half float (mean, std dev). Depth is captured into a float
+               color target (1 - depth, as MeshDepthMaterial writes) that the blur reads. */
+            TriRenderTargetOptions o = { 0 };
+            o.type = TRI_HALF_FLOAT_TYPE;
+            o.format = TRI_RG_FORMAT;
+            o.noDepthBuffer = true;
+            shadow->map = tri__shadow_target(shadow->map, w, h, &o);
+            shadow->mapPass = tri__shadow_target(shadow->mapPass, w, h, &o);
+            TriRenderTargetOptions d = { 0 };
+            d.type = TRI_FLOAT_TYPE;
+            d.format = TRI_RED_FORMAT;
+            d.minFilter = d.magFilter = TRI_NEAREST_FILTER;
+            shadow->_mapDepth = tri__shadow_target(shadow->_mapDepth, w, h, &d);
+        } else if (!shadow->map) {
             /* color: 1 - depth (MeshDepthMaterial, BasicDepthPacking), for ShadowMapViewer;
                depthTexture: sampled with a comparison sampler when lighting */
             TriRenderTargetOptions o = { 0 };
@@ -1927,18 +2010,20 @@ static void tri__render_shadows(TriRenderer* r, TriObject3D* scene) {
         shadow->needsUpdate = false;
 
         int savedOpaque = in->opaqueCount;
-        tri__collect_casters(in, scene);
+        tri__collect_casters(in, scene, vsm);
         bool savedViewportSet = in->viewportSet, savedScissorTest = in->scissorTest;
         in->viewportSet = false;
         in->scissorTest = false;
-        tri__begin_pass(in, shadow->map, true, tri_color_rgb(1, 1, 1), 1);
+        /* the depth pass clears to far: 1 - depth = 0 in the VSM capture target */
+        tri__begin_pass(in, vsm ? shadow->_mapDepth : shadow->map, true, vsm ? tri_color_rgb(0, 0, 0) : tri_color_rgb(1, 1, 1), 1);
         tri__apply_viewport(in);
         TriDrawContext ctx = { shadow->camera, NULL, true, false };
         for (int i = savedOpaque; i < in->opaqueCount; i++) tri__draw_item(r, &in->opaque[i], &ctx);
         in->opaqueCount = savedOpaque;
+        tri__end_pass(in);
+        if (vsm) tri__vsm_pass(r, shadow);
         in->viewportSet = savedViewportSet;
         in->scissorTest = savedScissorTest;
-        tri__end_pass(in);
     }
     r->shadowMap.needsUpdate = false;
 
@@ -1948,7 +2033,7 @@ static void tri__render_shadows(TriRenderer* r, TriObject3D* scene) {
         tri__copy_mat4(in->lights.shadowMatrix[s], &shadow->matrix);
         float radius = r->shadowMap.type == TRI_BASIC_SHADOW_MAP ? 0.0f : shadow->radius;
         tri__set4(in->lights.shadowParams[s], shadow->bias, shadow->normalBias, radius, shadow->mapSize.x);
-        tri__set4(in->lights.shadowParams2[s], shadow->intensity, 0, 0, 0);
+        tri__set4(in->lights.shadowParams2[s], shadow->intensity, r->shadowMap.type == TRI_VSM_SHADOW_MAP ? 1.0f : 0.0f, 0, 0);
     }
 }
 
@@ -2104,6 +2189,17 @@ void tri_renderer_set_animation_loop(TriRenderer* r, TriAnimationCallback callba
 void tri_renderer_dispose(TriRenderer* r) {
     if (!r) return;
     TriRendererInternal* in = TRI_R(r);
+    if (in->bgMesh) {
+        tri_object3d_free(in->bgMesh);
+        tri_buffer_geometry_dispose(in->bgGeometry);
+        tri_material_dispose(in->bgMaterial);
+    }
+    if (in->vsmMesh) {
+        tri_object3d_free(in->vsmMesh);
+        tri_buffer_geometry_dispose(in->vsmGeometry);
+        tri_material_dispose(in->vsmVertical);
+        tri_material_dispose(in->vsmHorizontal);
+    }
     free(in->opaque);
     free(in->transparent);
     tri__free(in);

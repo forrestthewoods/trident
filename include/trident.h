@@ -946,10 +946,14 @@ typedef struct TriLightShadow {
     float            radius;      /* default 1 */
     float            intensity;   /* default 1 */
     float            focus;       /* spot lights, default 1 */
+    int              blurSamples; /* VSMShadowMap blur taps, default 8 */
     bool             autoUpdate;  /* default true */
     bool             needsUpdate;
     TriMatrix4       matrix;      /* world -> shadow map, updated by the renderer */
-    TriRenderTarget* map;         /* created by the renderer; map->depthTexture holds the depth */
+    TriRenderTarget* map;         /* created by the renderer; map->depthTexture holds the depth
+                                     (VSMShadowMap: map->texture holds the blurred mean / std dev) */
+    TriRenderTarget* mapPass;     /* VSMShadowMap: vertical blur target */
+    TriRenderTarget* _mapDepth;   /* VSMShadowMap: depth captured before the blur */
 } TriLightShadow;
 
 
@@ -1036,6 +1040,7 @@ typedef enum TriShadowMapType {
     TRI_BASIC_SHADOW_MAP = 0,
     TRI_PCF_SHADOW_MAP = 1,
     TRI_PCF_SOFT_SHADOW_MAP = 2, /* deprecated in three.js; treated as PCF */
+    TRI_VSM_SHADOW_MAP = 3,
 } TriShadowMapType;
 
 typedef struct TriRendererParameters {

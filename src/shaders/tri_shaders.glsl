@@ -181,7 +181,7 @@ layout(binding=2) uniform fs_lights {
     vec4 spotParams[MAX_SPOT_LIGHTS];             // x: distance, y: decay, z: coneCos, w: penumbraCos
     mat4 shadowMatrix[MAX_SHADOWS];               // world -> shadow map uv/depth
     vec4 shadowParams[MAX_SHADOWS];               // x: bias, y: normalBias, z: radius, w: mapSize
-    vec4 shadowParams2[MAX_SHADOWS];              // x: intensity
+    vec4 shadowParams2[MAX_SHADOWS];              // x: intensity, y: 1 for VSMShadowMap
 };
 
 layout(binding=0) uniform texture2D map;
@@ -196,6 +196,9 @@ layout(binding=7) uniform texture2D dfgLUT;
 layout(binding=8) uniform texture2D shadowMap0;
 @image_sample_type shadowMap1 depth
 layout(binding=9) uniform texture2D shadowMap1;
+// VSMShadowMap: blurred (mean, std dev) maps
+layout(binding=11) uniform texture2D shadowVSM0;
+layout(binding=12) uniform texture2D shadowVSM1;
 
 layout(binding=0) uniform sampler mapSampler;
 layout(binding=1) uniform sampler normalMapSampler;
@@ -207,6 +210,7 @@ layout(binding=6) uniform sampler envMapSampler;
 layout(binding=7) uniform sampler dfgSampler;
 @sampler_type shadowSampler comparison
 layout(binding=8) uniform sampler shadowSampler;
+layout(binding=10) uniform sampler vsmSampler;
 
 in vec3 vNormal;
 in vec3 vViewPosition;
@@ -311,6 +315,11 @@ float sampleShadowMap(int index, vec3 coord) {
     return texture(sampler2DShadow(shadowMap1, shadowSampler), coord);
 }
 
+vec2 sampleVSM(int index, vec2 uv) {
+    if (index == 0) return texture(sampler2D(shadowVSM0, vsmSampler), uv).rg;
+    return texture(sampler2D(shadowVSM1, vsmSampler), uv).rg;
+}
+
 float getShadow(int index, vec3 worldNormal) {
     vec4 params = shadowParams[index];
     vec4 shadowCoord = shadowMatrix[index] * vec4(vWorldPosition + worldNormal * params.y, 1.0);
@@ -318,7 +327,22 @@ float getShadow(int index, vec3 worldNormal) {
     shadowCoord.z += params.x;
     float shadow = 1.0;
     bool inFrustum = shadowCoord.x >= 0.0 && shadowCoord.x <= 1.0 && shadowCoord.y >= 0.0 && shadowCoord.y <= 1.0;
-    if (inFrustum && shadowCoord.z <= 1.0) {
+    if (inFrustum && shadowCoord.z <= 1.0 && shadowParams2[index].y > 0.5) {
+        // VSMShadowMap: Chebyshev upper bound on the blurred depth distribution
+        vec2 distribution = sampleVSM(index, shadowCoord.xy);
+        float mean = distribution.x;
+        float variance = distribution.y * distribution.y;
+        float hard_shadow = step(shadowCoord.z, mean);
+        if (hard_shadow == 1.0) {
+            shadow = 1.0;
+        } else {
+            variance = max(variance, 0.0000001);
+            float d = shadowCoord.z - mean;
+            float p_max = variance / (variance + d * d);
+            p_max = clamp((p_max - 0.3) / 0.65, 0.0, 1.0);   // reduce light bleeding
+            shadow = max(hard_shadow, p_max);
+        }
+    } else if (inFrustum && shadowCoord.z <= 1.0) {
         vec2 radius = params.z * vec2(1.0 / params.w);
         float phi = interleavedGradientNoise(gl_FragCoord.xy) * PI2;
         shadow = (
