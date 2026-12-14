@@ -3,6 +3,8 @@
 // examples/<name>/stream.txt) to this file and passes it with --pre-js. Each url is a path under
 // assets/, served next to the page. A url ending in .gz is inflated in the browser
 // (DecompressionStream) and stored without the .gz, so the C code opens the plain file as usual.
+// Hosts that only serve text and media types can carry a binary file as base64 text parts
+// (<url>.b64-0.txt, <url>.b64-1.txt, ...): when <url> itself is missing, the parts are tried.
 (function () {
   var list = Module.triStreamAssets;
   if (!list || !list.length) return;
@@ -36,7 +38,30 @@
         if (!r.ok) return null;
         var counted = new TransformStream({ transform: function (chunk, c) { done += chunk.length; show(); c.enqueue(chunk); } });
         return read(new Response(r.body.pipeThrough(counted)));
-      }).then(function (b) { return b && !looksLikeHtml(b) ? b : null; });
+      }).then(function (b) { return b && !looksLikeHtml(b) ? b : null; }, function () { return null; });
+    }
+    function fetchParts(url) {
+      var parts = [];
+      function more(i) {
+        return fetch(url + '.b64-' + i + '.txt').then(function (r) {
+          if (!r.ok) return null;
+          return r.text().then(function (t) {
+            if (t.charAt(0) === '<') return null;
+            var bin = atob(t.replace(/\s+/g, '')), b = new Uint8Array(bin.length);
+            for (var k = 0; k < bin.length; k++) b[k] = bin.charCodeAt(k);
+            done += b.length; show();
+            parts.push(b);
+            return more(i + 1);
+          });
+        }, function () { return null; });
+      }
+      return more(0).then(function () {
+        if (!parts.length) return null;
+        var n = 0; parts.forEach(function (p) { n += p.length; });
+        var out = new Uint8Array(n), at = 0;
+        parts.forEach(function (p) { out.set(p, at); at += p.length; });
+        return out;
+      });
     }
     function inflate(bytes) {
       // a server may already have undone the gzip (Content-Encoding): check the magic number
@@ -46,6 +71,8 @@
     function fetchOne(entry) {
       var url = entry[0], path = url.replace(/\.gz$/, '');
       return fetchBytes(url).then(function (b) {
+        return b || fetchParts(url);
+      }).then(function (b) {
         if (!b) throw new Error(url + ' not found');
         return url !== path ? inflate(b) : b;
       }).then(function (bytes) {
