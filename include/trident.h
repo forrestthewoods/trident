@@ -184,7 +184,14 @@ typedef enum TriArrayType {
     TRI_FLOAT32 = 0,
     TRI_UINT16,
     TRI_UINT32,
+    TRI_INT8,     /* Int8BufferAttribute */
+    TRI_UINT8,    /* Uint8BufferAttribute */
+    TRI_INT16,    /* Int16BufferAttribute */
+    TRI_FLOAT16,  /* Float16BufferAttribute (stored as half floats) */
 } TriArrayType;
+
+/* Bytes per component of an array type. */
+int tri_array_type_bytes(TriArrayType type);
 
 typedef struct TriBufferAttribute {
     void*        array;      /* owned copy of the data */
@@ -204,6 +211,11 @@ typedef struct TriBufferAttribute {
 
 /* new THREE.BufferAttribute(new Float32Array(data), itemSize). Data is copied. */
 TriBufferAttribute* tri_buffer_attribute_new(const float* data, int count, int itemSize);
+/* new THREE.Int16BufferAttribute(data, itemSize, normalized) and friends: data is raw
+   components of the given type, copied. Vertex attributes of any type render on the GPU
+   (normalized integers read as -1..1 / 0..1, like WebGL). The GPU wants 2 or 4 components for
+   8/16-bit types, so pad 3-component data (normals, colors) to 4. */
+TriBufferAttribute* tri_buffer_attribute_new_typed(const void* data, TriArrayType type, int count, int itemSize, bool normalized);
 /* Index attribute (three.js: geometry.setIndex([...])). Data is copied. */
 TriBufferAttribute* tri_index_attribute_new(const uint32_t* data, int count);
 void   tri_buffer_attribute_free(TriBufferAttribute* attr);

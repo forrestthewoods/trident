@@ -51,7 +51,16 @@ for dir in examples/*/; do
             [ -n "$asset" ] && [ -f "assets/$asset" ] && ASSETS="$ASSETS --embed-file assets/$asset@$asset"
         done < "$dir"assets.txt
     fi
-    emcc $CFLAGS "$dir"main.c "$OUT/libtrident.a" $LDFLAGS $ASSETS -o "$OUT/$name.html"
+    # assets listed in examples/<name>/stream.txt are fetched at startup instead (big content,
+    # served next to the page, optionally gzipped); see web/stream_assets.js
+    STREAM=""
+    if [ -f "$dir"stream.txt ]; then
+        list=$(grep -v '^\s*$' "$dir"stream.txt | while read -r a; do printf '["%s",%s]\n' "$a" "$(stat -c %s "assets/$a" 2>/dev/null || echo 0)"; done | paste -sd, -)
+        printf 'var Module = typeof Module !== "undefined" ? Module : {};\nModule.triStreamAssets = [%s];\n' "$list" > "$OUT/$name.stream.js"
+        cat web/stream_assets.js >> "$OUT/$name.stream.js"
+        STREAM="--pre-js $OUT/$name.stream.js -sFORCE_FILESYSTEM=1 -sEXPORTED_RUNTIME_METHODS=FS,addRunDependency,removeRunDependency"
+    fi
+    emcc $CFLAGS "$dir"main.c "$OUT/libtrident.a" $LDFLAGS $ASSETS $STREAM -o "$OUT/$name.html"
     LINKS="$LINKS    <li><a href=\"$name.html\">$name</a></li>\n"
 done
 printf "<!doctype html>\n<meta charset=\"utf-8\">\n<title>trident examples</title>\n<h1>trident examples</h1>\n<ul>\n$LINKS</ul>\n" > "$OUT/index.html"

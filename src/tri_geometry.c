@@ -21,6 +21,36 @@ TriBufferAttribute* tri_buffer_attribute_new(const float* data, int count, int i
     return a;
 }
 
+int tri_array_type_bytes(TriArrayType type) {
+    switch (type) {
+    case TRI_INT8: case TRI_UINT8: return 1;
+    case TRI_UINT16: case TRI_INT16: case TRI_FLOAT16: return 2;
+    default: return 4;
+    }
+}
+
+TriBufferAttribute* tri_buffer_attribute_new_typed(const void* data, TriArrayType type, int count, int itemSize, bool normalized) {
+    TriBufferAttribute* a = (TriBufferAttribute*)tri__alloc(sizeof(TriBufferAttribute));
+    size_t bytes = (size_t)tri_array_type_bytes(type) * (size_t)count * (size_t)itemSize;
+    a->array = tri__alloc(bytes > 0 ? bytes : 1);
+    if (data && bytes) memcpy(a->array, data, bytes);
+    a->arrayType = type;
+    a->itemSize = itemSize;
+    a->count = count;
+    a->normalized = normalized;
+    a->version = 1;
+    return a;
+}
+
+static float tri__half_to_float(uint16_t h) {
+    uint32_t sign = (uint32_t)(h & 0x8000) << 16, exp = (h >> 10) & 0x1f, mant = h & 0x3ff;
+    float f;
+    if (exp == 0) f = ldexpf((float)mant, -24);
+    else if (exp == 31) f = mant ? NAN : INFINITY;
+    else f = ldexpf((float)(mant | 0x400), (int)exp - 25);
+    return sign ? -f : f;
+}
+
 TriBufferAttribute* tri_index_attribute_new(const uint32_t* data, int count) {
     TriBufferAttribute* a = (TriBufferAttribute*)tri__alloc(sizeof(TriBufferAttribute));
     uint32_t maxIndex = 0;
@@ -61,8 +91,12 @@ static float tri__attr_get(const TriBufferAttribute* a, int index, int component
     size_t i = (size_t)index * (size_t)a->itemSize + (size_t)component;
     switch (a->arrayType) {
     case TRI_FLOAT32: return ((const float*)a->array)[i];
-    case TRI_UINT16: return (float)((const uint16_t*)a->array)[i];
+    case TRI_UINT16: { float v = (float)((const uint16_t*)a->array)[i]; return a->normalized ? v / 65535.0f : v; }
     case TRI_UINT32: return (float)((const uint32_t*)a->array)[i];
+    case TRI_INT8: { float v = (float)((const int8_t*)a->array)[i]; return a->normalized ? fmaxf(v / 127.0f, -1.0f) : v; }
+    case TRI_UINT8: { float v = (float)((const uint8_t*)a->array)[i]; return a->normalized ? v / 255.0f : v; }
+    case TRI_INT16: { float v = (float)((const int16_t*)a->array)[i]; return a->normalized ? fmaxf(v / 32767.0f, -1.0f) : v; }
+    case TRI_FLOAT16: return tri__half_to_float(((const uint16_t*)a->array)[i]);
     }
     return 0;
 }
@@ -247,7 +281,7 @@ void tri_buffer_geometry_center(TriBufferGeometry* g) {
 static TriBufferAttribute* tri__attr_clone(const TriBufferAttribute* a) {
     TriBufferAttribute* c = (TriBufferAttribute*)tri__alloc(sizeof(TriBufferAttribute));
     *c = *a;
-    size_t bytes = (a->arrayType == TRI_UINT16 ? 2 : 4) * (size_t)a->count * (size_t)a->itemSize;
+    size_t bytes = (size_t)tri_array_type_bytes(a->arrayType) * (size_t)a->count * (size_t)a->itemSize;
     c->array = tri__alloc(bytes > 0 ? bytes : 1);
     if (bytes) memcpy(c->array, a->array, bytes);
     c->_gpuBuffer = 0;

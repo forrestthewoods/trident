@@ -35,12 +35,17 @@ layout(location=1) in vec3 normal;
 layout(location=2) in vec2 uv;
 layout(location=3) in vec4 color;
 // uv1 takes the first location after each variant's attributes (sokol wants them contiguous)
+// irradiance (trident extension): optional baked per-vertex irradiance, added to the
+// indirect diffuse light like a light map. Unset attributes read zeros.
 #if defined(USE_INSTANCING)
 layout(location=9) in vec2 uv1;
+layout(location=10) in vec3 irradiance;
 #elif defined(USE_SKINNING)
 layout(location=6) in vec2 uv1;
+layout(location=7) in vec3 irradiance;
 #else
 layout(location=4) in vec2 uv1;
+layout(location=5) in vec3 irradiance;
 #endif
 
 #ifdef USE_INSTANCING
@@ -76,6 +81,7 @@ out vec3 vNormal;
 out vec3 vViewPosition;
 out vec2 vUv;
 out vec2 vUv1;
+out vec3 vIrradiance;
 out vec4 vColor;
 out vec3 vWorldPosition;
 
@@ -116,6 +122,7 @@ void main() {
     vNormal = mat3(normalMatrix) * objectNormal;
     vUv = uv;
     vUv1 = uv1;
+    vIrradiance = irradiance;
     gl_Position = projectionMatrix * mvPosition;
 }
 @end
@@ -236,6 +243,7 @@ in vec3 vNormal;
 in vec3 vViewPosition;
 in vec2 vUv;
 in vec2 vUv1;
+in vec3 vIrradiance;
 in vec4 vColor;
 in vec3 vWorldPosition;
 
@@ -528,8 +536,8 @@ vec2 mapUv(int i) {
 
 // lightmap_pars_fragment: baked irradiance
 vec3 getLightMapIrradiance() {
-    if (lightMapParams.x < 0.5) return vec3(0.0);
-    return texture(sampler2D(lightMap, lightMapSampler), mapUv(UV_LIGHT)).rgb * lightMapParams.y;
+    if (lightMapParams.x < 0.5) return vIrradiance;
+    return vIrradiance + texture(sampler2D(lightMap, lightMapSampler), mapUv(UV_LIGHT)).rgb * lightMapParams.y;
 }
 
 vec4 getDiffuseColor() {

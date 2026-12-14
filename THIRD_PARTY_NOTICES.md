@@ -107,7 +107,9 @@ THE SOFTWARE.
 ## Afterlight content (examples/afterlight)
 
 `examples/afterlight` renders content from Afterlight, "Piscine des Ormes"
-(https://afterlight-piscine-des-ormes.openai.chatgpt.site/): its layout charts, baked light atlas
-and surface textures. Its author has said anyone may use the Afterlight content. The content is
-not stored in this repository; `tools/afterlight/fetch_content.py` downloads it into
-`assets/afterlight/` (git-ignored). No Afterlight code or shaders are used: trident's code is its own.
+(https://afterlight-piscine-des-ormes.openai.chatgpt.site/), by Thomas Ricouard: its generated
+scene (geometry and materials), its baked probe grid and its textures. Its author has said
+anyone may use the Afterlight content. The content is not stored in this repository;
+`tools/afterlight/fetch_content.py` downloads the textures, exports the scene from the running
+demo as data, and packs it into `assets/afterlight/` (git-ignored). No Afterlight code or
+shaders are used: trident's code is its own.

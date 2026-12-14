@@ -415,8 +415,23 @@ void tri__renderer_release_attribute(TriBufferAttribute* attr) {
 }
 
 static size_t tri__attr_bytes(const TriBufferAttribute* a) {
-    size_t elem = a->arrayType == TRI_UINT16 ? 2 : 4;
+    size_t elem = (size_t)tri_array_type_bytes(a->arrayType);
     return elem * (size_t)a->count * (size_t)a->itemSize;
+}
+
+/* sokol vertex format for an attribute, 0 if the GPU can't read it directly */
+static uint8_t tri__vertex_format(const TriBufferAttribute* a) {
+    int n = a->itemSize;
+    switch (a->arrayType) {
+    case TRI_FLOAT32: return (uint8_t)(n == 1 ? SG_VERTEXFORMAT_FLOAT : n == 2 ? SG_VERTEXFORMAT_FLOAT2 : n == 3 ? SG_VERTEXFORMAT_FLOAT3 : n == 4 ? SG_VERTEXFORMAT_FLOAT4 : 0);
+    case TRI_INT8:    return (uint8_t)(n == 4 ? (a->normalized ? SG_VERTEXFORMAT_BYTE4N : SG_VERTEXFORMAT_BYTE4) : 0);
+    case TRI_UINT8:   return (uint8_t)(n == 4 ? (a->normalized ? SG_VERTEXFORMAT_UBYTE4N : SG_VERTEXFORMAT_UBYTE4) : 0);
+    case TRI_INT16:   return (uint8_t)(n == 2 ? (a->normalized ? SG_VERTEXFORMAT_SHORT2N : SG_VERTEXFORMAT_SHORT2)
+                                     : n == 4 ? (a->normalized ? SG_VERTEXFORMAT_SHORT4N : SG_VERTEXFORMAT_SHORT4) : 0);
+    case TRI_UINT16:  return (uint8_t)(a->normalized ? (n == 2 ? SG_VERTEXFORMAT_USHORT2N : n == 4 ? SG_VERTEXFORMAT_USHORT4N : 0) : 0);
+    case TRI_FLOAT16: return (uint8_t)(n == 2 ? SG_VERTEXFORMAT_HALF2 : n == 4 ? SG_VERTEXFORMAT_HALF4 : 0);
+    default: return 0;
+    }
 }
 
 /* Creates or refreshes the GPU copy of an attribute. Buffers are immutable;
@@ -1020,9 +1035,11 @@ static sg_pipeline tri__get_pipeline(TriRendererInternal* in, const TriPipelineK
         desc.shader = tri__program(in, key->program)->shader;
         int variant = key->program % TRI_VARIANT_COUNT;
         desc.layout.attrs[0] = (sg_vertex_attr_state){ .buffer_index = 0, .format = SG_VERTEXFORMAT_FLOAT3 };
-        desc.layout.attrs[1] = (sg_vertex_attr_state){ .buffer_index = 1, .format = SG_VERTEXFORMAT_FLOAT3 };
-        desc.layout.attrs[2] = (sg_vertex_attr_state){ .buffer_index = 2, .format = SG_VERTEXFORMAT_FLOAT2 };
-        desc.layout.attrs[3] = (sg_vertex_attr_state){ .buffer_index = 3, .format = key->colorItemSize == 3 ? SG_VERTEXFORMAT_FLOAT3 : SG_VERTEXFORMAT_FLOAT4 };
+        /* typed attributes (normals as BYTE4N etc.) set attrFormat; missing ones read the float zero buffer */
+#define TRI__FMT(slot, def) (key->attrFormat[slot] ? (sg_vertex_format)key->attrFormat[slot] : (def))
+        desc.layout.attrs[1] = (sg_vertex_attr_state){ .buffer_index = 1, .format = TRI__FMT(1, SG_VERTEXFORMAT_FLOAT3) };
+        desc.layout.attrs[2] = (sg_vertex_attr_state){ .buffer_index = 2, .format = TRI__FMT(2, SG_VERTEXFORMAT_FLOAT2) };
+        desc.layout.attrs[3] = (sg_vertex_attr_state){ .buffer_index = 3, .format = TRI__FMT(3, key->colorItemSize == 3 ? SG_VERTEXFORMAT_FLOAT3 : SG_VERTEXFORMAT_FLOAT4) };
         if (variant == TRI_VARIANT_INST) {
             desc.layout.buffers[4].step_func = SG_VERTEXSTEP_PER_INSTANCE;
             desc.layout.buffers[4].stride = 64;
@@ -1037,7 +1054,9 @@ static sg_pipeline tri__get_pipeline(TriRendererInternal* in, const TriPipelineK
         }
         /* uv1 follows each variant's attributes (see vs_main) */
         int uv1Loc = variant == TRI_VARIANT_INST ? 9 : (variant == TRI_VARIANT_SKIN ? 6 : 4);
-        desc.layout.attrs[uv1Loc] = (sg_vertex_attr_state){ .buffer_index = 6, .format = SG_VERTEXFORMAT_FLOAT2 };
+        desc.layout.attrs[uv1Loc] = (sg_vertex_attr_state){ .buffer_index = 6, .format = TRI__FMT(6, SG_VERTEXFORMAT_FLOAT2) };
+        desc.layout.attrs[uv1Loc + 1] = (sg_vertex_attr_state){ .buffer_index = 7, .format = TRI__FMT(7, SG_VERTEXFORMAT_FLOAT3) };
+#undef TRI__FMT
     }
     desc.index_type = (sg_index_type)key->indexType;
     desc.primitive_type = key->primitive ? (sg_primitive_type)key->primitive : SG_PRIMITIVETYPE_TRIANGLES;
@@ -1385,10 +1404,12 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
     TriBufferAttribute* uv = tri_buffer_geometry_get_attribute(g, "uv");
     TriBufferAttribute* uv1 = tri_buffer_geometry_get_attribute(g, "uv1");
     TriBufferAttribute* col = m->vertexColors ? tri_buffer_geometry_get_attribute(g, "color") : NULL;
-    if (nrm && (nrm->arrayType != TRI_FLOAT32 || nrm->itemSize != 3 || nrm->count < pos->count)) nrm = NULL;
-    if (uv && (uv->arrayType != TRI_FLOAT32 || uv->itemSize != 2 || uv->count < pos->count)) uv = NULL;
-    if (uv1 && (uv1->arrayType != TRI_FLOAT32 || uv1->itemSize != 2 || uv1->count < pos->count)) uv1 = NULL;
-    if (col && (col->arrayType != TRI_FLOAT32 || (col->itemSize != 3 && col->itemSize != 4) || col->count < pos->count)) col = NULL;
+    TriBufferAttribute* irr = tri_buffer_geometry_get_attribute(g, "irradiance");
+    if (nrm && (!tri__vertex_format(nrm) || nrm->itemSize < 3 || nrm->count < pos->count)) nrm = NULL;
+    if (uv && (!tri__vertex_format(uv) || uv->itemSize < 2 || uv->count < pos->count)) uv = NULL;
+    if (uv1 && (!tri__vertex_format(uv1) || uv1->itemSize < 2 || uv1->count < pos->count)) uv1 = NULL;
+    if (col && (!tri__vertex_format(col) || col->itemSize < 3 || col->count < pos->count)) col = NULL;
+    if (irr && (!tri__vertex_format(irr) || irr->itemSize < 3 || irr->count < pos->count)) irr = NULL;
 
     int instances = 1;
     TriInstancedMesh* im = variant == TRI_VARIANT_INST ? (TriInstancedMesh*)mesh : NULL;
@@ -1407,6 +1428,7 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
     bind.vertex_buffers[2] = uv ? tri__upload_attribute(uv, false) : zero;
     bind.vertex_buffers[3] = col ? tri__upload_attribute(col, false) : zero;
     bind.vertex_buffers[6] = uv1 ? tri__upload_attribute(uv1, false) : zero;
+    bind.vertex_buffers[7] = irr ? tri__upload_attribute(irr, false) : zero;
     bool instanceColors = false;
     if (im) {
         bind.vertex_buffers[4] = tri__upload_attribute(im->instanceMatrix, false);
@@ -1438,6 +1460,11 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
     key.depthWrite = m->depthWrite ? 1 : 0;
     key.colorWrite = m->colorWrite ? 1 : 0;
     key.colorItemSize = (uint8_t)(col ? col->itemSize : 4);
+    if (nrm) key.attrFormat[1] = tri__vertex_format(nrm);
+    if (uv) key.attrFormat[2] = tri__vertex_format(uv);
+    if (col) key.attrFormat[3] = tri__vertex_format(col);
+    if (uv1) key.attrFormat[6] = tri__vertex_format(uv1);
+    if (irr) key.attrFormat[7] = tri__vertex_format(irr);
     TriObjectType otype = mesh->objectType;
     bool isLine = otype == TRI_LINE_SEGMENTS || otype == TRI_LINE || otype == TRI_CAMERA_HELPER || otype == TRI_SKELETON_HELPER;
     key.primitive = (uint8_t)(otype == TRI_LINE ? SG_PRIMITIVETYPE_LINE_STRIP : (isLine ? SG_PRIMITIVETYPE_LINES : SG_PRIMITIVETYPE_TRIANGLES));

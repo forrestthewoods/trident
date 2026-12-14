@@ -1,21 +1,19 @@
 /*
-    afterlight -- the Piscine des Ormes pool hall, built from Afterlight's own content.
+    afterlight -- the Piscine des Ormes pool hall from Afterlight, rendered by trident.
 
-    Afterlight is a web demo whose author lets anyone reuse its content. This example uses
-    that content only (layout, baked light, textures); all code here is trident's own:
-      - light/charts.json lists every lit surface of the hall as a planar chart (an origin and
-        two edge vectors) with a rectangle in the baked light atlas. Each chart becomes a quad,
-        with uv1 pointing into the atlas.
-      - light/irradiance.webp is the atlas: two 8-bit layers stacked vertically (sky light and
-        bounced light), each storing the square root of its irradiance. They are combined once
-        at load into a light map that the standard MeshStandardMaterial.lightMap path reads.
-      - surface/<name>.webp are the material textures (color and "-n" normal maps).
-    Fetch the content first:  python3 tools/afterlight/fetch_content.py
+    Afterlight is a web demo whose author lets anyone reuse its content. This example uses that
+    content only (its generated scene, materials, textures and baked light); all code here is
+    trident's own. tools/afterlight/ fetches and packs the content:
+      - scene.bin: Afterlight's 238 mesh batches (3.7M vertices) with their materials, exported
+        once from the running demo and packed by tools/afterlight/pack_scene.py.
+      - light/volume.rgba: the baked probe grid (light arriving from 6 directions at every
+        0.29 m), turned into per-vertex irradiance at load.
+      - surface/, art/, ...: the material textures.
 
-    On top: a low PCSS sun through the west windows (cached shadow map), HDR output with auto
-    exposure and bloom, capsule-vs-octree walking. Desktop: click, WASD, mouse, Space, Esc.
-    Phones and tablets: left thumb moves, right thumb looks, buttons jump and open the menu.
-    ?ui=0 hides the overlay.
+    On top: Afterlight's evening sun with PCSS soft shadows (cached), HDR output with auto
+    exposure, capsule walking. Desktop: click, WASD, mouse, Space, Esc. Phones and tablets: left
+    thumb moves, right thumb looks, buttons jump and open the menu.
+    URL knobs: ui=0 hides the overlay; pose=x,y,z,yaw,pitch starts walking there; fx=0 no effects.
 */
 #include "trident.h"
 #include <math.h>
@@ -51,6 +49,7 @@ static double titleTime;
 static float exposureEV = 0;
 static float sunStrength = 1.0f;
 static bool resumeHovered;
+static bool posed;   /* pose= URL knob: hold still for screenshots */
 
 /* -------------------------------------------------------------------------- */
 /* Keyboard                                                                    */
@@ -147,267 +146,359 @@ static bool touch_event(const TriEvent* e) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Content: charts, baked light, textures                                      */
+/* Content: Afterlight's scene, materials and baked probe grid                 */
 /* -------------------------------------------------------------------------- */
 
-typedef struct Chart {
-    float o[3], u[3], v[3];
-    int   rect[4];
-} Chart;
+/* scene.bin, written by tools/afterlight/pack_scene.py (see its docstring) */
+typedef struct PackMaterial {
+    char     name[32], map[64], normalMap[64];
+    float    color[3], roughness, metalness, size, bump, opacity, alphaTest, pad, emissive[3], emissiveIntensity;
+    uint32_t side, flags;          /* flags: 1 transparent, 2 depthWrite, 4 repeat */
+} PackMaterial;
+typedef struct PackBatch {
+    char     sector[16];
+    uint32_t material, flags, vertexCount, indexCount;   /* flags: 1 casts shadow, 2 baked, 4 outside */
+    float    wet, bboxMin[3], bboxMax[3], uvMin[2], uvMax[2];
+    uint32_t position, normal, uv, color, index;         /* byte offsets into the blob */
+} PackBatch;
+typedef struct PackBlocker { float x, z, width, depth, rotationY, minY, maxY; } PackBlocker;
 
-static Chart* charts;
-static int chartCount, atlasW, atlasH;
+/* The probe grid: 92 x 52 x 173 probes, 0.29 m apart. Each probe stores the light arriving
+   from six directions (+x -x +y -y +z -z), as sqrt-encoded RGB, tiled 2 x 3 per z slice. */
+#define GRID_X 92
+#define GRID_Y 52
+#define GRID_Z 173
+static const float GRID_ORIGIN[3] = { -14.95f, -2.91f, -31.9f };
+#define GRID_STEP 0.29f
+/* probe value 2*rgb^2 is in the bake's units; irradiance = this scale times that */
+#define IRRADIANCE_SCALE (4.0f * PI)
+static float* probes;        /* [z][y][x][side][rgb], decoded */
+static uint8_t* probeValid;  /* probes buried in walls are black: skipped when blending */
+static float outsideIrradiance[6][3];
+static float giScale = 0.2f;
+static bool useVertexColors = true;
+static const char* colorParam;   /* gi= URL knob, for checking the baked light against the sun */ /* the yard is outside the grid: one ambient cube for it */
 
-static bool load_charts(void) {
+static bool load_probes(void) {
     size_t size = 0;
-    unsigned char* data = (unsigned char*)tri_file_loader_load("afterlight/charts.bin", &size);
-    if (!data || size < 12) return false;
-    int header[3];
-    memcpy(header, data, sizeof(header));
-    chartCount = header[0]; atlasW = header[1]; atlasH = header[2];
-    if (size != 12 + (size_t)chartCount * sizeof(Chart)) { tri_file_free(data); return false; }
-    charts = (Chart*)malloc(sizeof(Chart) * chartCount);
-    memcpy(charts, data + 12, sizeof(Chart) * chartCount);
-    tri_file_free(data);
+    uint8_t* v = (uint8_t*)tri_file_loader_load("afterlight/light/volume.rgba", &size);
+    if (!v || size != (size_t)GRID_X * 2 * GRID_Y * 3 * GRID_Z * 4) { tri_file_free(v); return false; }
+    size_t n = (size_t)GRID_X * GRID_Y * GRID_Z;
+    probes = (float*)malloc(n * 18 * sizeof(float));
+    probeValid = (uint8_t*)calloc(n, 1);
+    float lut[256];
+    for (int i = 0; i < 256; i++) { float f = i / 255.0f; lut[i] = 2.0f * f * f; }
+    for (int z = 0; z < GRID_Z; z++)
+        for (int y = 0; y < GRID_Y; y++)
+            for (int x = 0; x < GRID_X; x++) {
+                size_t p = ((size_t)z * GRID_Y + y) * GRID_X + x;
+                float sum = 0;
+                for (int side = 0; side < 6; side++) {
+                    int tx = x + (side % 2) * GRID_X, ty = y + (side / 2) * GRID_Y;
+                    const uint8_t* src = v + (((size_t)z * GRID_Y * 3 + ty) * GRID_X * 2 + tx) * 4;
+                    for (int c = 0; c < 3; c++) { probes[p * 18 + side * 3 + c] = lut[src[c]]; sum += src[c]; }
+                }
+                probeValid[p] = sum > 0;
+            }
+    tri_file_free(v);
     return true;
 }
 
-static float srgb_encode(float x) {
-    x = fminf(fmaxf(x, 0.0f), 1.0f);
-    return x <= 0.0031308f ? x * 12.92f : 1.055f * powf(x, 1.0f / 2.4f) - 0.055f;
+/* Irradiance at a point for a normal: trilinear blend of the eight surrounding probes, each
+   evaluated as an ambient cube (the light from the three sides the normal faces, weighted by
+   the squared normal components). Probes inside walls are left out of the blend. */
+static void probe_irradiance(const float p[3], const float n[3], float out[3]) {
+    float q[3];
+    for (int a = 0; a < 3; a++) q[a] = (p[a] + n[a] * 0.12f - GRID_ORIGIN[a]) / GRID_STEP;
+    const int dims[3] = { GRID_X, GRID_Y, GRID_Z };
+    bool inside = true;
+    for (int a = 0; a < 3; a++) {
+        if (q[a] < -1.0f || q[a] > dims[a]) inside = false;
+        q[a] = fminf(fmaxf(q[a], 0.0f), dims[a] - 1.001f);
+    }
+    float w2[3] = { n[0] * n[0], n[1] * n[1], n[2] * n[2] };
+    int sideOf[3] = { n[0] >= 0 ? 0 : 1, n[1] >= 0 ? 2 : 3, n[2] >= 0 ? 4 : 5 };
+    if (!inside) {
+        for (int c = 0; c < 3; c++)
+            out[c] = IRRADIANCE_SCALE * (w2[0] * outsideIrradiance[sideOf[0]][c] + w2[1] * outsideIrradiance[sideOf[1]][c] + w2[2] * outsideIrradiance[sideOf[2]][c]);
+        return;
+    }
+    int i0[3]; float f[3];
+    for (int a = 0; a < 3; a++) { i0[a] = (int)q[a]; f[a] = q[a] - i0[a]; }
+    float acc[3] = { 0, 0, 0 }, wsum = 0;
+    for (int k = 0; k < 8; k++) {
+        int x = i0[0] + (k & 1), y = i0[1] + ((k >> 1) & 1), z = i0[2] + (k >> 2);
+        size_t pi = ((size_t)z * GRID_Y + y) * GRID_X + x;
+        if (!probeValid[pi]) continue;
+        float w = ((k & 1) ? f[0] : 1 - f[0]) * (((k >> 1) & 1) ? f[1] : 1 - f[1]) * ((k >> 2) ? f[2] : 1 - f[2]);
+        const float* pr = probes + pi * 18;
+        for (int c = 0; c < 3; c++)
+            acc[c] += w * (w2[0] * pr[sideOf[0] * 3 + c] + w2[1] * pr[sideOf[1] * 3 + c] + w2[2] * pr[sideOf[2] * 3 + c]);
+        wsum += w;
+    }
+    for (int c = 0; c < 3; c++) out[c] = wsum > 1e-6f ? IRRADIANCE_SCALE * acc[c] / wsum : 0.0f;
 }
 
-/* The atlas stores sqrt(irradiance) per layer: sky on top, bounce below. The sum of both
-   layers' squares (max 2 per channel) is stored as an sRGB-encoded 8-bit light map of
-   irradiance / 2, so the GPU's sRGB decode gives back linear values; lightMapIntensity
-   restores the scale. */
-#define LIGHTMAP_SCALE 2.0f
-
-static TriTexture* load_light_map(void) {
-    TriTexture* atlas = tri_texture_loader_load("afterlight/light/irradiance.webp");
-    if (!atlas) return NULL;
-    int w = atlas->image.width, h = atlas->image.height / 2;
-    const uint8_t* src = (const uint8_t*)atlas->image.data;
-    uint8_t* px = (uint8_t*)malloc((size_t)w * h * 4);
-    uint8_t lut[256 * 2 + 1];
-    /* table: (a^2 + b^2) as an integer sum of squares 0..2*255^2, quantized to 513 steps */
-    for (int i = 0; i <= 512; i++) lut[i] = (uint8_t)(srgb_encode(i / 512.0f) * 255.0f + 0.5f);
-    for (int y = 0; y < h; y++) {
-        const uint8_t* top = src + (size_t)y * w * 4;
-        const uint8_t* bottom = src + (size_t)(y + h) * w * 4;
-        uint8_t* out = px + (size_t)y * w * 4;
-        for (int x = 0; x < w; x++) {
-            for (int c = 0; c < 3; c++) {
-                float a = top[x * 4 + c] / 255.0f, b = bottom[x * 4 + c] / 255.0f;
-                float l = (a * a + b * b) / LIGHTMAP_SCALE;          /* 0..1 */
-                out[x * 4 + c] = lut[(int)(l * 512.0f + 0.5f)];
-            }
-            out[x * 4 + 3] = 255;
+/* average of the grid's top layer, standing in for the yard's own probes */
+static void estimate_outside(void) {
+    double acc[6][3] = { { 0 } }; int count = 0;
+    int y = GRID_Y - 2;
+    for (int z = 0; z < GRID_Z; z++)
+        for (int x = 0; x < GRID_X; x++) {
+            size_t p = ((size_t)z * GRID_Y + y) * GRID_X + x;
+            if (!probeValid[p]) continue;
+            for (int s = 0; s < 6; s++) for (int c = 0; c < 3; c++) acc[s][c] += probes[p * 18 + s * 3 + c];
+            count++;
         }
+    for (int s = 0; s < 6; s++) for (int c = 0; c < 3; c++) outsideIrradiance[s][c] = count ? (float)(acc[s][c] / count) * 2.0f : 0.1f;
+}
+
+static uint16_t float_to_half(float f) {
+    uint32_t x; memcpy(&x, &f, 4);
+    uint32_t sign = (x >> 16) & 0x8000; int e = (int)((x >> 23) & 0xff) - 127 + 15; uint32_t m = x & 0x7fffff;
+    if (e <= 0) return (uint16_t)sign;
+    if (e >= 31) return (uint16_t)(sign | 0x7bff);
+    return (uint16_t)(sign | ((uint32_t)e << 10) | (m >> 13));
+}
+
+/* sections are stored byte-plane shuffled */
+static void unshuffle(const uint8_t* src, void* dst, size_t count, int width) {
+    uint8_t* d = (uint8_t*)dst;
+    for (int k = 0; k < width; k++) {
+        const uint8_t* plane = src + (size_t)k * count;
+        for (size_t i = 0; i < count; i++) d[i * width + k] = plane[i];
     }
-    tri_texture_dispose(atlas);
+}
+
+#define MAX_TEXTURES 160
+static struct { char path[64]; TriTexture* texture; } textureCache[MAX_TEXTURES];
+static int textureCount;
+
+/* The window glass textures are grime masks (black = clear, or a hole in a broken pane).
+   trident reads them as the pane's color and coverage: grey grime, mostly see-through. */
+static TriTexture* glass_texture(TriTexture* mask, bool broken) {
+    int w = mask->image.width, h = mask->image.height;
+    const uint8_t* src = (const uint8_t*)mask->image.data;
+    uint8_t* px = (uint8_t*)malloc((size_t)w * h * 4);
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        float l = (src[i * 4] + src[i * 4 + 1] + src[i * 4 + 2]) / (3.0f * 255.0f);
+        float a = broken && l < 0.03f ? 0.0f : fminf(1.0f, 0.10f + 0.85f * l);
+        uint8_t g = (uint8_t)(150 + 105 * l);
+        px[i * 4 + 0] = g; px[i * 4 + 1] = g; px[i * 4 + 2] = (uint8_t)(g * 0.94f);
+        px[i * 4 + 3] = (uint8_t)(a * 255.0f + 0.5f);
+    }
     TriTexture* t = tri_data_texture_new(px, w, h, TRI_RGBA_FORMAT, TRI_UNSIGNED_BYTE_TYPE);
     free(px);
-    t->colorSpace = TRI_SRGB_COLOR_SPACE;
-    t->channel = 1;
+    t->generateMipmaps = true;
+    t->minFilter = TRI_LINEAR_MIPMAP_LINEAR_FILTER;
     t->magFilter = TRI_LINEAR_FILTER;
-    t->minFilter = TRI_LINEAR_FILTER;
     t->needsUpdate = true;
+    tri_texture_dispose(mask);
     return t;
 }
 
-typedef struct Surface {
-    const char*  name;        /* surface/<name>.webp and surface/<name>-n.webp */
-    float        meters;      /* size of one texture repeat */
-    float        roughness;
-    float        normalScale;
-    TriMeshStandardMaterial* material;
-    /* geometry being collected */
-    float* position; float* normal; float* uv; float* uv1;
-    int count, cap;
-} Surface;
-
-enum { S_TILE, S_POOL, S_PLASTER, S_PAINT, S_CEILING, S_FLOOR, S_CONCRETE, S_DAMAGED, S_IRON, S_COUNT };
-static Surface surfaces[S_COUNT] = {
-    [S_TILE]     = { "tile", 0.9f, 0.45f, 0.8f },
-    [S_POOL]     = { "lagoon", 2.0f, 0.35f, 0.6f },
-    [S_PLASTER]  = { "plaster", 2.5f, 0.9f, 1.0f },
-    [S_PAINT]    = { "paint", 2.2f, 0.8f, 1.0f },
-    [S_CEILING]  = { "ceiling", 3.0f, 0.95f, 1.0f },
-    [S_FLOOR]    = { "floor", 2.0f, 0.75f, 1.0f },
-    [S_CONCRETE] = { "concrete", 2.5f, 0.85f, 1.0f },
-    [S_DAMAGED]  = { "damaged", 2.5f, 0.9f, 1.0f },
-    [S_IRON]     = { "iron", 1.0f, 0.55f, 1.0f },
-};
-
-static TriTexture* load_surface_texture(const char* name, bool normal) {
-    char path[128];
-    snprintf(path, sizeof(path), "afterlight/surface/%s%s.webp", name, normal ? "-n" : "");
-    TriTexture* t = tri_texture_loader_load(path);
-    if (!t) return NULL;
-    t->wrapS = t->wrapT = TRI_REPEAT_WRAPPING;
-    t->colorSpace = normal ? TRI_NO_COLOR_SPACE : TRI_SRGB_COLOR_SPACE;
-    t->anisotropy = 8;
+static TriTexture* get_texture(const char* path, bool color) {
+    if (!path[0]) return NULL;
+    for (int i = 0; i < textureCount; i++)
+        if (strcmp(textureCache[i].path, path) == 0) return textureCache[i].texture;
+    char full[128];
+    snprintf(full, sizeof(full), "afterlight%s", path);
+    TriTexture* t = tri_texture_loader_load(full);
+    if (t && strncmp(path, "/surface/glass", 14) == 0) t = glass_texture(t, strstr(path, "break") != NULL);
+    if (t) {
+        t->wrapS = t->wrapT = TRI_REPEAT_WRAPPING;
+        t->colorSpace = color ? TRI_SRGB_COLOR_SPACE : TRI_NO_COLOR_SPACE;
+        t->anisotropy = 4;
+    }
+    if (textureCount < MAX_TEXTURES) {
+        snprintf(textureCache[textureCount].path, sizeof(textureCache[textureCount].path), "%s", path);
+        textureCache[textureCount++].texture = t;
+    }
     return t;
 }
 
-/* Which material a chart gets: from its height, facing and size. */
-static int classify(const Chart* c, const float n[3]) {
-    float y0 = fminf(c->o[1], fminf(c->o[1] + c->u[1], fminf(c->o[1] + c->v[1], c->o[1] + c->u[1] + c->v[1])));
-    float y1 = fmaxf(c->o[1], fmaxf(c->o[1] + c->u[1], fmaxf(c->o[1] + c->v[1], c->o[1] + c->u[1] + c->v[1])));
-    float cx = c->o[0] + 0.5f * (c->u[0] + c->v[0]);
-    float lu = sqrtf(c->u[0] * c->u[0] + c->u[1] * c->u[1] + c->u[2] * c->u[2]);
-    float lv = sqrtf(c->v[0] * c->v[0] + c->v[1] * c->v[1] + c->v[2] * c->v[2]);
-    bool hall = cx < 5.6f && c->o[2] > -18.0f && c->o[2] < 18.0f;
-    if (y1 < -0.05f) return S_POOL;                       /* below the deck: the basin */
-    if (n[1] > 0.7f) {
-        if (y0 < 0.45f) return hall ? S_TILE : S_FLOOR;   /* deck and room floors */
-        return S_CONCRETE;                                /* balconies, ledges, sills */
+static TriMeshStandardMaterial* make_material(const PackMaterial* pm) {
+    TriMeshStandardMaterial* m = tri_mesh_standard_material_new();
+    m->map = get_texture(pm->map, true);
+    m->normalMap = get_texture(pm->normalMap, false);
+    m->color = tri_color_rgb(pm->color[0], pm->color[1], pm->color[2]);
+    if (m->map && colorParam && atoi(colorParam) == 0) m->color = tri_color_rgb(1, 1, 1);
+    m->vertexColors = useVertexColors;   /* per-vertex tint */
+    m->roughness = pm->roughness;
+    m->metalness = pm->metalness;
+    m->normalScale = tri_vec2(pm->bump, pm->bump);
+    m->side = pm->side == 2 ? TRI_DOUBLE_SIDE : (pm->side == 1 ? TRI_BACK_SIDE : TRI_FRONT_SIDE);
+    m->transparent = (pm->flags & 1) != 0;
+    m->depthWrite = (pm->flags & 2) != 0;
+    m->opacity = pm->opacity;
+    m->alphaTest = pm->alphaTest;
+    m->emissive = tri_color_rgb(pm->emissive[0], pm->emissive[1], pm->emissive[2]);
+    m->emissiveIntensity = pm->emissiveIntensity;
+    if (strncmp(pm->map, "/surface/glass", 14) == 0) {
+        /* dusty glass scatters the low sun: a warm glow on the grime */
+        m->emissive = tri_color_rgb(1.0f, 0.78f, 0.52f);
+        m->emissiveIntensity = 0.35f;
+        m->roughness = 0.3f;
     }
-    if (n[1] < -0.7f) return y0 > 6.0f ? S_CEILING : S_CONCRETE;
-    if (fminf(lu, lv) < 0.35f) return S_IRON;             /* thin strips: frames, rails */
-    if (y1 < 1.6f && hall) return S_TILE;                 /* tiled dado */
-    if (!hall) return cx > 5.6f ? S_DAMAGED : S_PAINT;
-    return S_PLASTER;
+    return m;
 }
 
-static void push_vertex(Surface* s, const float p[3], const float n[3], float u, float v, float u1, float v1) {
-    if (s->count == s->cap) {
-        s->cap = s->cap ? s->cap * 2 : 1024;
-        s->position = (float*)realloc(s->position, sizeof(float) * 3 * s->cap);
-        s->normal = (float*)realloc(s->normal, sizeof(float) * 3 * s->cap);
-        s->uv = (float*)realloc(s->uv, sizeof(float) * 2 * s->cap);
-        s->uv1 = (float*)realloc(s->uv1, sizeof(float) * 2 * s->cap);
-    }
-    memcpy(s->position + s->count * 3, p, sizeof(float) * 3);
-    memcpy(s->normal + s->count * 3, n, sizeof(float) * 3);
-    s->uv[s->count * 2] = u; s->uv[s->count * 2 + 1] = v;
-    s->uv1[s->count * 2] = u1; s->uv1[s->count * 2 + 1] = v1;
-    s->count++;
-}
+static PackBlocker* blockers;
+static int blockerCount;
+static TriBufferGeometry** batchGeometries;
+static PackBatch* batchInfo;
+static int batchCount;
 
-/* Planar texture coordinates in meters, by the chart's dominant axis, so neighbouring charts
-   continue each other's pattern. */
-static void planar_uv(const float p[3], const float n[3], float meters, float* u, float* v) {
-    float ax = fabsf(n[0]), ay = fabsf(n[1]), az = fabsf(n[2]);
-    if (ay >= ax && ay >= az) { *u = p[0]; *v = -p[2]; }
-    else if (ax >= az)        { *u = n[0] > 0 ? -p[2] : p[2]; *v = p[1]; }
-    else                      { *u = n[2] > 0 ? p[0] : -p[0]; *v = p[1]; }
-    *u /= meters; *v /= meters;
-}
+static bool load_scene(void) {
+    size_t size = 0;
+    uint8_t* data = (uint8_t*)tri_file_loader_load("afterlight/scene.bin", &size);
+    if (!data || size < 16 || memcmp(data, "TSP2", 4) != 0) { tri_file_free(data); return false; }
+    uint32_t counts[3];
+    memcpy(counts, data + 4, sizeof(counts));
+    const PackMaterial* mats = (const PackMaterial*)(data + 16);
+    batchCount = (int)counts[1];
+    batchInfo = (PackBatch*)malloc(sizeof(PackBatch) * batchCount);
+    memcpy(batchInfo, data + 16 + counts[0] * sizeof(PackMaterial), sizeof(PackBatch) * batchCount);
+    blockerCount = (int)counts[2];
+    blockers = (PackBlocker*)malloc(sizeof(PackBlocker) * (blockerCount ? blockerCount : 1));
+    size_t headBytes = 16 + counts[0] * sizeof(PackMaterial) + counts[1] * sizeof(PackBatch);
+    memcpy(blockers, data + headBytes, sizeof(PackBlocker) * blockerCount);
+    headBytes += sizeof(PackBlocker) * blockerCount;
+    headBytes = (headBytes + 3) & ~(size_t)3;
+    const uint8_t* blob = data + headBytes;
 
-/* Distance along a ray to the nearest other chart, or -1. */
-static float ray_charts(const float p[3], const float d[3], int skip) {
-    float best = -1;
-    for (int i = 0; i < chartCount; i++) {
-        if (i == skip) continue;
-        const Chart* c = &charts[i];
-        float n[3] = { c->u[1] * c->v[2] - c->u[2] * c->v[1], c->u[2] * c->v[0] - c->u[0] * c->v[2], c->u[0] * c->v[1] - c->u[1] * c->v[0] };
-        float denom = n[0] * d[0] + n[1] * d[1] + n[2] * d[2];
-        if (fabsf(denom) < 1e-9f) continue;
-        float w[3] = { c->o[0] - p[0], c->o[1] - p[1], c->o[2] - p[2] };
-        float t = (n[0] * w[0] + n[1] * w[1] + n[2] * w[2]) / denom;
-        if (t <= 1e-3f || (best >= 0 && t >= best)) continue;
-        /* hit point in chart coordinates: solve q = s u + t v (least squares on the plane) */
-        float q[3] = { p[0] + d[0] * t - c->o[0], p[1] + d[1] * t - c->o[1], p[2] + d[2] * t - c->o[2] };
-        float uu = c->u[0] * c->u[0] + c->u[1] * c->u[1] + c->u[2] * c->u[2];
-        float vv = c->v[0] * c->v[0] + c->v[1] * c->v[1] + c->v[2] * c->v[2];
-        float uv = c->u[0] * c->v[0] + c->u[1] * c->v[1] + c->u[2] * c->v[2];
-        float qu = q[0] * c->u[0] + q[1] * c->u[1] + q[2] * c->u[2];
-        float qv = q[0] * c->v[0] + q[1] * c->v[1] + q[2] * c->v[2];
-        float det = uu * vv - uv * uv;
-        if (fabsf(det) < 1e-12f) continue;
-        float a = (qu * vv - qv * uv) / det, b = (qv * uu - qu * uv) / det;
-        if (a < 0 || a > 1 || b < 0 || b > 1) continue;
-        best = t;
-    }
-    return best;
-}
+    TriMeshStandardMaterial** materials = (TriMeshStandardMaterial**)calloc(counts[0], sizeof(*materials));
+    batchGeometries = (TriBufferGeometry**)calloc(batchCount, sizeof(*batchGeometries));
+    for (int bi = 0; bi < batchCount; bi++) {
+        const PackBatch* b = &batchInfo[bi];
+        const PackMaterial* pm = &mats[b->material];
+        if (!materials[b->material]) materials[b->material] = make_material(pm);
+        /* a few decal textures are drawn by Afterlight at runtime and aren't content files */
+        if (pm->map[0] && !materials[b->material]->map) continue;
+        size_t n = b->vertexCount;
+        int16_t* qpos = (int16_t*)malloc(n * 6);
+        unshuffle(blob + b->position, qpos, n * 3, 2);
+        int8_t* nrm = (int8_t*)malloc(n * 4);
+        unshuffle(blob + b->normal, nrm, n * 4, 1);
+        int16_t* quv = (int16_t*)malloc(n * 4);
+        unshuffle(blob + b->uv, quv, n * 2, 2);
+        uint8_t* col = (uint8_t*)malloc(n * 4);
+        unshuffle(blob + b->color, col, n * 4, 1);
+        uint32_t* idx = (uint32_t*)malloc(b->indexCount * 4);
+        unshuffle(blob + b->index, idx, b->indexCount, 4);
+        for (uint32_t i = 1; i < b->indexCount; i++) idx[i] += idx[i - 1];
 
-/* The charts' winding does not say which side faces the room. Make each chart face the side
-   with more free space in front of it; a side that sees nothing at all is outside the
-   building (or the ground), so it counts as nearly closed. Probed at three points per chart. */
-static bool faces_reversed(int index, const float n[3]) {
-    const Chart* c = &charts[index];
-    const float probes[3][2] = { { 0.5f, 0.5f }, { 0.25f, 0.3f }, { 0.7f, 0.75f } };
-    float front = 0, back = 0;
-    for (int k = 0; k < 3; k++) {
-        float p[3], nd[3] = { -n[0], -n[1], -n[2] };
-        for (int a = 0; a < 3; a++) p[a] = c->o[a] + probes[k][0] * c->u[a] + probes[k][1] * c->v[a];
-        float f = ray_charts(p, n, index), b = ray_charts(p, nd, index);
-        front += f < 0 ? 0.5f : fminf(f, 30.0f);
-        back += b < 0 ? 0.5f : fminf(b, 30.0f);
-    }
-    return back > front;
-}
-
-static void build_level(TriTexture* lightMap) {
-    for (int i = 0; i < chartCount; i++) {
-        const Chart* c = &charts[i];
-        float n[3] = { c->u[1] * c->v[2] - c->u[2] * c->v[1], c->u[2] * c->v[0] - c->u[0] * c->v[2], c->u[0] * c->v[1] - c->u[1] * c->v[0] };
-        float len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-        if (len < 1e-8f) continue;
-        n[0] /= len; n[1] /= len; n[2] /= len;
-        bool reversed = faces_reversed(i, n);
-        if (reversed) { n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2]; }
-        Surface* s = &surfaces[classify(c, n)];
-        /* corners (s, t) in chart space; the atlas rect maps s to x and t to y */
-        const float st[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
-        float P[4][3], UV[4][2], UV1[4][2];
-        for (int k = 0; k < 4; k++) {
-            for (int a = 0; a < 3; a++) P[k][a] = c->o[a] + st[k][0] * c->u[a] + st[k][1] * c->v[a];
-            planar_uv(P[k], n, s->meters, &UV[k][0], &UV[k][1]);
-            UV1[k][0] = (c->rect[0] + st[k][0] * c->rect[2]) / (float)atlasW;
-            UV1[k][1] = (c->rect[1] + st[k][1] * c->rect[3]) / (float)atlasH;
+        float* pos = (float*)malloc(n * 12);
+        float* uv = (float*)malloc(n * 8);
+        uint16_t* irr = (uint16_t*)malloc(n * 8);
+        const float uvScale = 1.0f;   /* uvs are already in texture repeats (meters / material size) */
+        for (size_t i = 0; i < n; i++) {
+            float nn[3];
+            for (int a = 0; a < 3; a++) {
+                pos[i * 3 + a] = b->bboxMin[a] + (qpos[i * 3 + a] + 32768.0f) / 65535.0f * (b->bboxMax[a] - b->bboxMin[a]);
+                nn[a] = nrm[i * 4 + a] / 127.0f;
+            }
+            for (int a = 0; a < 2; a++)
+                uv[i * 2 + a] = (b->uvMin[a] + (quv[i * 2 + a] + 32768.0f) / 65535.0f * (b->uvMax[a] - b->uvMin[a])) * uvScale;
+            /* tint: stored as sqrt, back to linear; alpha carries the contact factor */
+            float contact = col[i * 4 + 3] / 255.0f;
+            for (int c = 0; c < 3; c++) { float t = col[i * 4 + c] / 255.0f; col[i * 4 + c] = (uint8_t)(t * t * 255.0f + 0.5f); }
+            col[i * 4 + 3] = 255;
+            float e[3];
+            probe_irradiance(&pos[i * 3], nn, e);
+            float occlusion = (1.0f - 0.45f * contact) * giScale;
+            for (int c = 0; c < 3; c++) irr[i * 4 + c] = float_to_half(e[c] * occlusion);
+            irr[i * 4 + 3] = 0;
         }
-        static const int front[6] = { 0, 1, 2, 0, 2, 3 }, back[6] = { 0, 2, 1, 0, 3, 2 };
-        const int* tri = reversed ? back : front;
-        for (int k = 0; k < 6; k++) push_vertex(s, P[tri[k]], n, UV[tri[k]][0], UV[tri[k]][1], UV1[tri[k]][0], UV1[tri[k]][1]);
-    }
-    for (int i = 0; i < S_COUNT; i++) {
-        Surface* s = &surfaces[i];
-        if (!s->count) continue;
-        TriMeshStandardMaterial* m = tri_mesh_standard_material_new();
-        m->map = load_surface_texture(s->name, false);
-        m->normalMap = load_surface_texture(s->name, true);
-        m->normalScale = tri_vec2(s->normalScale, s->normalScale);
-        m->roughness = s->roughness;
-        m->lightMap = lightMap;
-        m->lightMapIntensity = LIGHTMAP_SCALE * PI * 2.0f;
-        m->side = TRI_DOUBLE_SIDE;
-        if (i == S_IRON) m->metalness = 0.3f;
-        s->material = m;
         TriBufferGeometry* g = tri_buffer_geometry_new();
-        tri_buffer_geometry_set_attribute(g, "position", tri_buffer_attribute_new(s->position, s->count, 3));
-        tri_buffer_geometry_set_attribute(g, "normal", tri_buffer_attribute_new(s->normal, s->count, 3));
-        tri_buffer_geometry_set_attribute(g, "uv", tri_buffer_attribute_new(s->uv, s->count, 2));
-        tri_buffer_geometry_set_attribute(g, "uv1", tri_buffer_attribute_new(s->uv1, s->count, 2));
-        TriMesh* mesh = tri_mesh_new(g, m);
-        mesh->castShadow = true;
+        tri_buffer_geometry_set_attribute(g, "position", tri_buffer_attribute_new(pos, (int)n, 3));
+        TriBufferAttribute* na = tri_buffer_attribute_new_typed(nrm, TRI_INT8, (int)n, 4, true);
+        tri_buffer_geometry_set_attribute(g, "normal", na);
+        tri_buffer_geometry_set_attribute(g, "uv", tri_buffer_attribute_new(uv, (int)n, 2));
+        tri_buffer_geometry_set_attribute(g, "color", tri_buffer_attribute_new_typed(col, TRI_UINT8, (int)n, 4, true));
+        tri_buffer_geometry_set_attribute(g, "irradiance", tri_buffer_attribute_new_typed(irr, TRI_FLOAT16, (int)n, 4, false));
+        tri_buffer_geometry_set_index(g, tri_index_attribute_new(idx, (int)b->indexCount));
+        TriMesh* mesh = tri_mesh_new(g, materials[b->material]);
+        mesh->castShadow = (b->flags & 1) != 0;
         mesh->receiveShadow = true;
         tri_object3d_add(level, mesh);
-        free(s->position); free(s->normal); free(s->uv); free(s->uv1);
+        batchGeometries[bi] = g;
+        free(qpos); free(nrm); free(quv); free(col); free(idx); free(pos); free(uv); free(irr);
     }
+    free(materials);
+    tri_file_free(data);
+#ifdef __EMSCRIPTEN__
+    /* the web build streamed these into memory; the meshes have their own copies now */
+    remove("afterlight/scene.bin");
+    remove("afterlight/light/volume.rgba");
+#endif
+    return true;
 }
 
 static void build_lights(void) {
-    /* the low evening sun, through the west windows */
-    /* Afterlight's sun radiance is (15.8, 8.29, 3.48): color (1, .525, .22) at intensity 15.8 */
+    /* Afterlight's low evening sun through the west windows: radiance (15.8, 8.29, 3.48) */
     sun = tri_directional_light_new(0xff8638, SUN_INTENSITY * sunStrength);
-    TriVector3 dir = tri_vec3_normalize(tri_vec3(-0.873f, 0.29f, -0.405f));
-    sun->position = tri_vec3_multiply_scalar(dir, 40.0f);
+    TriVector3 dir = tri_vec3_normalize(tri_vec3(-0.8686f, 0.2885f, -0.4029f));
+    sun->position = tri_vec3_add(tri_vec3(-4.5f, 0, 0), tri_vec3_multiply_scalar(dir, 45.0f));
+    sun->target->position = tri_vec3(-4.5f, 0, 0);
     sun->castShadow = true;
     TriOrthographicCamera* sc = (TriOrthographicCamera*)sun->shadow->camera;
-    sc->left = -30; sc->right = 30; sc->top = 30; sc->bottom = -30;
-    sc->near = 5; sc->far = 90;
-    sun->shadow->mapSize = tri_vec2(2048, 2048);
-    sun->shadow->bias = -0.0005f;
-    sun->shadow->normalBias = 0.03f;
-    sun->shadow->lightSize = 0.03f;
-    sun->shadow->maxRadius = 24;
-    sun->shadow->autoUpdate = false;   /* static level: rendered once, and when the sun changes */
+    sc->left = -26; sc->right = 26; sc->top = 22; sc->bottom = -22;
+    sc->near = 5; sc->far = 100;
+    sun->shadow->mapSize = tri_vec2(4096, 4096);
+    sun->shadow->bias = -0.0004f;
+    sun->shadow->normalBias = 0.02f;
+    sun->shadow->lightSize = 0.02f;
+    sun->shadow->maxRadius = 16;
+    sun->shadow->autoUpdate = false;   /* static scene: rendered once, and when the sun changes */
     sun->shadow->needsUpdate = true;
     tri_object3d_add(scene, sun);
+    tri_object3d_add(scene, sun->target);
+}
+
+/* Collision: Afterlight's wall boxes, plus every walkable-facing triangle of the building
+   (floors, steps, the basin) so the capsule can stand and climb. */
+static void build_collision(void) {
+    worldOctree = tri_octree_new();
+    for (int i = 0; i < blockerCount; i++) {
+        const PackBlocker* k = &blockers[i];
+        float c = cosf(k->rotationY), s = sinf(k->rotationY);
+        float hx = k->width * 0.5f, hz = k->depth * 0.5f;
+        TriVector3 v[8];
+        for (int j = 0; j < 8; j++) {
+            float lx = (j & 1) ? hx : -hx, lz = (j & 2) ? hz : -hz;
+            /* three.js rotation about y: x' = x c + z s, z' = -x s + z c */
+            v[j] = tri_vec3(k->x + lx * c + lz * s, (j & 4) ? k->maxY : k->minY, k->z - lx * s + lz * c);
+        }
+        static const int faces[6][4] = { { 0, 1, 3, 2 }, { 4, 6, 7, 5 }, { 0, 4, 5, 1 }, { 2, 3, 7, 6 }, { 0, 2, 6, 4 }, { 1, 5, 7, 3 } };
+        for (int f = 0; f < 6; f++) {
+            tri_octree_add_triangle(worldOctree, v[faces[f][0]], v[faces[f][1]], v[faces[f][2]]);
+            tri_octree_add_triangle(worldOctree, v[faces[f][0]], v[faces[f][2]], v[faces[f][3]]);
+        }
+    }
+    for (int bi = 0; bi < batchCount; bi++) {
+        const PackBatch* b = &batchInfo[bi];
+        if (b->flags & 4) continue;  /* the yard */
+        TriBufferGeometry* g = batchGeometries[bi];
+        if (!g) continue;
+        TriBufferAttribute* pos = tri_buffer_geometry_get_attribute(g, "position");
+        const float* p = (const float*)pos->array;
+        TriBufferAttribute* index = g->index;
+        for (int t = 0; t + 2 < index->count; t += 3) {
+            uint32_t ia, ib, ic;
+            if (index->arrayType == TRI_UINT16) { const uint16_t* x = (const uint16_t*)index->array; ia = x[t]; ib = x[t + 1]; ic = x[t + 2]; }
+            else { const uint32_t* x = (const uint32_t*)index->array; ia = x[t]; ib = x[t + 1]; ic = x[t + 2]; }
+            TriVector3 A = tri_vec3(p[ia * 3], p[ia * 3 + 1], p[ia * 3 + 2]);
+            TriVector3 B = tri_vec3(p[ib * 3], p[ib * 3 + 1], p[ib * 3 + 2]);
+            TriVector3 C = tri_vec3(p[ic * 3], p[ic * 3 + 1], p[ic * 3 + 2]);
+            TriVector3 nrm = tri_vec3_cross(tri_vec3_sub(B, A), tri_vec3_sub(C, A));
+            float len = tri_vec3_length(nrm);
+            if (len < 0.02f) continue;          /* area < 0.01 m^2: debris, not floor */
+            if (fabsf(nrm.y / len) < 0.7f) continue;  /* walls come from the boxes */
+            tri_octree_add_triangle(worldOctree, A, B, C);
+        }
+    }
+    tri_octree_build(worldOctree);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -583,7 +674,7 @@ static void animate(double time, void* user) {
     titleTime += delta;
     if (mode == MODE_TITLE) {
         title_camera(titleTime);
-    } else if (mode == MODE_PLAYING) {
+    } else if (mode == MODE_PLAYING && !posed) {
         float dt = delta / STEPS_PER_FRAME;
         for (int i = 0; i < STEPS_PER_FRAME; i++) {
             player_controls(dt);
@@ -606,44 +697,64 @@ int main(void) {
     tri_renderer_set_title(renderer, "trident: afterlight");
     renderer->shadowMap.enabled = true;
     renderer->shadowMap.type = TRI_PCSS_SHADOW_MAP;
-    renderer->toneMapping = TRI_AGX_TONE_MAPPING;
+    renderer->toneMapping = TRI_ACES_FILMIC_TONE_MAPPING;
+    const char* tmParam = tri_url_search_param("tm");
+    if (tmParam && strcmp(tmParam, "agx") == 0) renderer->toneMapping = TRI_AGX_TONE_MAPPING;
 
     scene = tri_scene_new();
     scene->background = tri_color_rgb(2.2f, 1.6f, 1.1f);   /* warm evening sky, HDR */
     scene->hasBackground = true;
 
-    camera = tri_perspective_camera_new(70, (float)tri_window_inner_width() / (float)tri_window_inner_height(), 0.05f, 200);
+    camera = tri_perspective_camera_new(74, (float)tri_window_inner_width() / (float)tri_window_inner_height(), 0.05f, 200);
     camera->rotation.order = TRI_EULER_YXZ;
 
     level = tri_group_new();
     tri_object3d_add(scene, level);
-    TriTexture* lightMap = NULL;
-    if (load_charts() && (lightMap = load_light_map())) {
-        build_level(lightMap);
-    } else {
+    const char* giParam = tri_url_search_param("gi");
+    if (giParam) giScale = (float)atof(giParam);
+    colorParam = tri_url_search_param("color");
+    const char* vcParam = tri_url_search_param("vc");
+    if (vcParam) useVertexColors = atoi(vcParam) != 0;
+    bool loaded = load_probes();
+    if (loaded) estimate_outside();
+    if (!(loaded && load_scene())) {
         contentMissing = true;
-        fprintf(stderr, "%s\n", "afterlight: content missing, run tools/afterlight/fetch_content.py");
+        fprintf(stderr, "afterlight: content missing, see tools/afterlight/\n");
     }
     build_lights();
     const char* sunParam = tri_url_search_param("sun");
     if (sunParam) { sunStrength = (float)atof(sunParam); sun->intensity = SUN_INTENSITY * sunStrength; }
-    const char* lmParam = tri_url_search_param("lm");
-    if (lmParam) for (int i = 0; i < S_COUNT; i++) if (surfaces[i].material) surfaces[i].material->lightMapIntensity *= (float)atof(lmParam);
 
     autoExposure = tri_auto_exposure_pass_new();
     autoExposure->key = 0.14f;
     bloom = tri_unreal_bloom_pass_new(tri_vec2((float)tri_window_inner_width(), (float)tri_window_inner_height()), 0.08f, 0.3f, 2.5f);
     void* effects[2] = { autoExposure, bloom };
     const char* fx = tri_url_search_param("fx");   /* fx=0: no effects, fx=1: exposure only */
-    tri_renderer_set_effects(renderer, effects, fx ? atoi(fx) : 1);   /* bloom veils the hall: off by default */
+    /* Afterlight keeps a fixed exposure; auto exposure (fx=1) is there for testing */
+    tri_renderer_set_effects(renderer, effects, fx ? atoi(fx) : 0);
+    renderer->toneMappingExposure = 4.0f;
+    const char* expParam = tri_url_search_param("exp");
+    if (expParam) renderer->toneMappingExposure = (float)atof(expParam);
+    const char* keyParam = tri_url_search_param("key");
+    if (keyParam) autoExposure->key = (float)atof(keyParam);
 
-    worldOctree = tri_octree_new();
-    tri_octree_from_graph_node(worldOctree, level);
+    if (!contentMissing) build_collision();
+    else worldOctree = tri_octree_new();
 
     controls = tri_pointer_lock_controls_new(camera);
     controls->onLock = on_lock;
     controls->onUnlock = on_unlock;
     reset_player();
+    const char* poseParam = tri_url_search_param("pose");
+    if (poseParam) {
+        float v[5] = { 0 };
+        sscanf(poseParam, "%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4]);
+        player = tri_capsule(tri_vec3(v[0], v[1] - 1.25f, v[2]), tri_vec3(v[0], v[1], v[2]), 0.35f);
+        camera->position = player.end;
+        camera->rotation = tri_euler(v[4], v[3], 0, TRI_EULER_YXZ);
+        mode = MODE_PLAYING;
+        posed = true;
+    }
 
     timer = tri_timer();
     tri_window_add_event_listener(on_event, NULL);
