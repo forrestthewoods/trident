@@ -85,6 +85,7 @@ TriTexture* tri__texture_new(void) {
     t->mapping = TRI_UV_MAPPING;
     t->wrapS = TRI_CLAMP_TO_EDGE_WRAPPING;
     t->wrapT = TRI_CLAMP_TO_EDGE_WRAPPING;
+    t->wrapR = TRI_CLAMP_TO_EDGE_WRAPPING;
     t->magFilter = TRI_LINEAR_FILTER;
     t->minFilter = TRI_LINEAR_MIPMAP_LINEAR_FILTER;
     t->anisotropy = 1;
@@ -120,6 +121,26 @@ TriTexture* tri_data_texture_new(const void* data, int width, int height, TriPix
     t->image.width = width;
     t->image.height = height;
     size_t bytes = tri__texel_size(t) * (size_t)width * (size_t)height;
+    t->image.data = tri__alloc(bytes > 0 ? bytes : 1);
+    if (data && bytes) memcpy(t->image.data, data, bytes);
+    return t;
+}
+
+TriTexture* tri_data3d_texture_new(const void* data, int width, int height, int depth, TriPixelFormat format, TriTextureDataType type) {
+    TriTexture* t = tri__texture_new();
+    t->format = format;
+    t->type = type;
+    t->isData3DTexture = true;
+    /* Data3DTexture defaults */
+    t->magFilter = TRI_NEAREST_FILTER;
+    t->minFilter = TRI_NEAREST_FILTER;
+    t->wrapR = TRI_CLAMP_TO_EDGE_WRAPPING;
+    t->generateMipmaps = false;
+    t->flipY = false;
+    t->image.width = width;
+    t->image.height = height;
+    t->image.depth = depth;
+    size_t bytes = tri__texel_size(t) * (size_t)width * (size_t)height * (size_t)(depth > 0 ? depth : 1);
     t->image.data = tri__alloc(bytes > 0 ? bytes : 1);
     if (data && bytes) memcpy(t->image.data, data, bytes);
     return t;
@@ -209,7 +230,8 @@ TriTexture* tri_texture_clone(const TriTexture* src) {
     t->_gpuImage = t->_gpuView = t->_gpuSampler = 0;
     t->_gpuVersion = 0;
     t->_env = NULL;
-    size_t bytes = tri__texel_size(src) * (size_t)src->image.width * (size_t)src->image.height;
+    size_t bytes = tri__texel_size(src) * (size_t)src->image.width * (size_t)src->image.height *
+                   (size_t)(src->image.depth > 1 ? src->image.depth : 1);
     t->image.data = NULL;
     if (src->image.data && bytes) {
         t->image.data = tri__alloc(bytes);

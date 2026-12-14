@@ -44,7 +44,7 @@ bool tri__is_camera(const TriObject3D* o) {
 bool tri__is_light(const TriObject3D* o) {
     return o->objectType == TRI_AMBIENT_LIGHT || o->objectType == TRI_DIRECTIONAL_LIGHT ||
            o->objectType == TRI_POINT_LIGHT || o->objectType == TRI_SPOT_LIGHT ||
-           o->objectType == TRI_HEMISPHERE_LIGHT;
+           o->objectType == TRI_HEMISPHERE_LIGHT || o->objectType == TRI_LIGHT_PROBE_GRID;
 }
 
 bool tri__is_mesh(const TriObject3D* o) {
@@ -386,6 +386,69 @@ TriHemisphereLight* tri_hemisphere_light_new(uint32_t sky, uint32_t ground, floa
     return l;
 }
 
+/* LightProbeGridWebGL (three.js addons/lighting) */
+TriLightProbeGrid* tri_light_probe_grid_new(float width, float height, float depth, int widthProbes, int heightProbes, int depthProbes) {
+    TriLightProbeGrid* g = (TriLightProbeGrid*)tri__light_new(sizeof(TriLightProbeGrid), TRI_LIGHT_PROBE_GRID, "LightProbeGridWebGL", 0xffffff, 1);
+    g->width = width;
+    g->height = height;
+    g->depth = depth;
+    g->resolution = tri_vec3((float)(widthProbes > 0 ? widthProbes : (int)fmaxf(1, roundf(width))),
+                             (float)(heightProbes > 0 ? heightProbes : (int)fmaxf(1, roundf(height))),
+                             (float)(depthProbes > 0 ? depthProbes : (int)fmaxf(1, roundf(depth))));
+    tri_light_probe_grid_update_bounding_box(g);
+    return g;
+}
+
+TriVector3 tri_light_probe_grid_get_probe_position(const TriLightProbeGrid* g, int ix, int iy, int iz) {
+    TriVector3 p = g->position, r = g->resolution;
+    return tri_vec3(p.x - g->width / 2 + (ix + 0.5f) * g->width / r.x,
+                    p.y - g->height / 2 + (iy + 0.5f) * g->height / r.y,
+                    p.z - g->depth / 2 + (iz + 0.5f) * g->depth / r.z);
+}
+
+void tri_light_probe_grid_update_bounding_box(TriLightProbeGrid* g) {
+    /* boundingBox.setFromCenterAndSize(position, (width, height, depth)) */
+    TriVector3 h = tri_vec3(g->width / 2, g->height / 2, g->depth / 2);
+    g->boundingBox.min = tri_vec3_sub(g->position, h);
+    g->boundingBox.max = tri_vec3_add(g->position, h);
+}
+
+void tri_light_probe_grid_set_coefficients(TriLightProbeGrid* g, const float* sh) {
+    int nx = (int)g->resolution.x, ny = (int)g->resolution.y, nz = (int)g->resolution.z;
+    if (!sh || nx < 1 || ny < 1 || nz < 1) return;
+    int padded = nz + 2;   /* ATLAS_PADDING = 1 at each end of every sub-volume */
+    int slices = 7 * padded;
+    size_t sliceTexels = (size_t)nx * (size_t)ny;
+    uint16_t* atlas = (uint16_t*)tri__alloc(sliceTexels * (size_t)slices * 4 * sizeof(uint16_t));
+    for (int iz = 0; iz < nz; iz++) {
+        for (int iy = 0; iy < ny; iy++) {
+            for (int ix = 0; ix < nx; ix++) {
+                const float* c = sh + (((size_t)iz * ny + iy) * nx + ix) * 27;
+                /* 27 floats packed into 7 RGBA texels: (c0.rgb c1.r) (c1.gb c2.rg) (c2.b c3.rgb)
+                   (c4.rgb c5.r) (c5.gb c6.rg) (c6.b c7.rgb) (c8.rgb 0) */
+                float packed[28];
+                memcpy(packed, c, 12 * sizeof(float));             /* c0..c3 */
+                memcpy(packed + 12, c + 12, 15 * sizeof(float));    /* c4..c8 */
+                packed[27] = 0;
+                for (int t = 0; t < 7; t++) {
+                    int first = t * padded + 1 + iz;
+                    for (int copy = 0; copy < 3; copy++) {
+                        int slice = copy == 0 ? first : (copy == 1 ? (iz == 0 ? t * padded : -1) : (iz == nz - 1 ? t * padded + nz + 1 : -1));
+                        if (slice < 0) continue;
+                        uint16_t* texel = atlas + (((size_t)slice * ny + iy) * nx + ix) * 4;
+                        for (int k = 0; k < 4; k++) texel[k] = tri__f32_to_f16(packed[t * 4 + k]);
+                    }
+                }
+            }
+        }
+    }
+    if (g->texture) tri_texture_dispose(g->texture);
+    g->texture = tri_data3d_texture_new(atlas, nx, ny, slices, TRI_RGBA_FORMAT, TRI_HALF_FLOAT_TYPE);
+    g->texture->minFilter = TRI_LINEAR_FILTER;
+    g->texture->magFilter = TRI_LINEAR_FILTER;
+    tri__free(atlas);
+}
+
 TriPointLight* tri_point_light_new(uint32_t hex, float intensity, float distance, float decay) {
     TriPointLight* l = (TriPointLight*)tri__light_new(sizeof(TriPointLight), TRI_POINT_LIGHT, "PointLight", hex, intensity);
     l->distance = distance;
@@ -413,6 +476,8 @@ void tri_object3d_free(void* object) {
         if (s->_mapDepth) tri_render_target_dispose(s->_mapDepth);
         tri__free(s);
     }
+    if (o->objectType == TRI_LIGHT_PROBE_GRID && ((TriLightProbeGrid*)o)->texture)
+        tri_texture_dispose(((TriLightProbeGrid*)o)->texture);
     if (o->objectType == TRI_CAMERA_HELPER || o->objectType == TRI_SKELETON_HELPER) {
         TriMesh* h = (TriMesh*)o;
         tri_buffer_geometry_dispose(h->geometry);

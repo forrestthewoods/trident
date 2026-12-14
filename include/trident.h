@@ -441,9 +441,10 @@ typedef enum TriColorSpace {
 } TriColorSpace;
 
 typedef struct TriTextureImage {
-    void* data;     /* width * height * channels elements of `type` (owned) */
+    void* data;     /* width * height * depth * channels elements of `type` (owned) */
     int   width;
     int   height;
+    int   depth;    /* Data3DTexture: number of slices (0 or 1 otherwise) */
 } TriTextureImage;
 
 typedef struct TriTexture {
@@ -471,6 +472,8 @@ typedef struct TriTexture {
     bool               matrixAutoUpdate; /* default true: matrix is rebuilt from the four above */
     TriMatrix3         matrix;       /* uv transform; elements are column-major like three.js */
     int                channel;      /* uv set: 0 = "uv", 1 = "uv1" */
+    bool               isData3DTexture; /* Data3DTexture: image.depth slices, sampled with sampler3D */
+    TriWrapping        wrapR;        /* Data3DTexture: default CLAMP_TO_EDGE */
     /* internal */
     struct TriRenderTarget* _renderTarget; /* set when this is a render target's texture */
     int                _depthTexture;      /* 1 when this is a render target's depth texture */
@@ -484,6 +487,9 @@ typedef struct TriTexture {
 /* texture.updateMatrix(): matrix = setUvTransform(offset, repeat, rotation, center) */
 void        tri_texture_update_matrix(TriTexture* texture);
 TriTexture* tri_data_texture_new(const void* data, int width, int height, TriPixelFormat format, TriTextureDataType type);
+/* new THREE.Data3DTexture(data, width, height, depth): RGBA_FORMAT, UNSIGNED_BYTE / HALF_FLOAT / FLOAT.
+   Slices are stored one after another (x fastest, then y, then z). Filters default to NEAREST. */
+TriTexture* tri_data3d_texture_new(const void* data, int width, int height, int depth, TriPixelFormat format, TriTextureDataType type);
 /* TextureLoader: PNG, JPEG, BMP, TGA, GIF (first frame). flipY = true like three.js.
    The color space is left as NO_COLOR_SPACE: set SRGB for color maps, as three.js wants. */
 TriTexture* tri_texture_loader_load(const char* path);
@@ -770,6 +776,7 @@ typedef enum TriObjectType {
     TRI_CAMERA_HELPER,
     TRI_CUBE_CAMERA,
     TRI_SKELETON_HELPER,
+    TRI_LIGHT_PROBE_GRID,
 } TriObjectType;
 
 typedef enum TriFogType { TRI_FOG_NONE = 0, TRI_FOG_LINEAR = 1, TRI_FOG_EXP2 = 2 } TriFogType;
@@ -915,6 +922,23 @@ typedef struct TriHemisphereLight {
     TriColor groundColor;
 } TriHemisphereLight;
 
+/* LightProbeGrid (three.js addons/lighting/LightProbeGridWebGL.js): a 3D grid of L2 spherical
+   harmonics irradiance probes, sampled per fragment by lit materials (Lambert, Phong, Standard)
+   for position-dependent diffuse light. The volume is centered on `position`, one cell per probe
+   with the probe at the cell center. `texture` is three.js's atlas: RGBA, resolution.x by
+   resolution.y by 7 * (resolution.z + 2) slices (seven packed SH sub-volumes, each padded by a
+   copy of its first and last slice). trident draws one grid per render (the highest priority).
+   bake() (GPU cube-map capture) is not ported yet: fill the probes from your own data with
+   tri_light_probe_grid_set_coefficients. The grid owns its texture. */
+typedef struct TriLightProbeGrid {
+    TRI_LIGHT_FIELDS;
+    float       width, height, depth;   /* full size of the volume */
+    TriVector3  resolution;             /* probes along x, y, z */
+    TriBox3     boundingBox;            /* world volume lit by the grid (updateBoundingBox) */
+    int         priority;
+    TriTexture* texture;                /* NULL until filled */
+} TriLightProbeGrid;
+
 /* CameraHelper: a LineSegments that draws a camera's frustum. Like three.js it follows the
    camera's matrixWorld, and update() re-reads its projection. The helper owns its geometry
    and material. */
@@ -1012,6 +1036,16 @@ TriDirectionalLight*   tri_directional_light_new(uint32_t hexColor, float intens
 TriPointLight*         tri_point_light_new(uint32_t hexColor, float intensity, float distance, float decay);
 TriSpotLight*          tri_spot_light_new(uint32_t hexColor, float intensity, float distance, float angle, float penumbra, float decay);
 TriHemisphereLight*    tri_hemisphere_light_new(uint32_t skyColor, uint32_t groundColor, float intensity);
+/* new LightProbeGridWebGL(width, height, depth, widthProbes, heightProbes, depthProbes); a probe
+   count of 0 means three.js's default, max(1, round(size)). */
+TriLightProbeGrid*     tri_light_probe_grid_new(float width, float height, float depth, int widthProbes, int heightProbes, int depthProbes);
+TriVector3             tri_light_probe_grid_get_probe_position(const TriLightProbeGrid* grid, int ix, int iy, int iz);
+void                   tri_light_probe_grid_update_bounding_box(TriLightProbeGrid* grid);
+/* trident addition (three.js fills the atlas in bake()): set every probe's 9 RGB L2 SH
+   irradiance coefficients, in three.js's order and scale (the shader evaluates
+   c0 * 0.886227 + c1 * 1.023328 * y + ...). `coefficients` holds 27 floats per probe, probes
+   ordered x fastest, then y, then z. Builds the HALF_FLOAT atlas texture with linear filtering. */
+void                   tri_light_probe_grid_set_coefficients(TriLightProbeGrid* grid, const float* coefficients);
 TriInstancedMesh*      tri_instanced_mesh_new(TriBufferGeometry* geometry, void* material, int count);
 TriLineSegments*       tri_line_segments_new(TriBufferGeometry* geometry, void* material);
 TriLine*               tri_line_new(TriBufferGeometry* geometry, void* material);

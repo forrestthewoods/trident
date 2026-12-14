@@ -16,6 +16,7 @@
     URL knobs: ui=0 hides the overlay; pose=x,y,z,yaw,pitch starts walking there; fx=0 no effects.
 */
 #include "trident.h"
+#include "post.glsl.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +40,12 @@ static TriTimer timer;
 static TriAutoExposurePass* autoExposure;
 static TriUnrealBloomPass* bloom;
 static bool contentMissing;
+/* the final image pass (post.glsl): sun shafts, lens, tone mapping, grain */
+static bool usePost = true;
+static TriRenderTarget* sceneTarget;
+static TriShaderMaterial* postMaterial;
+static TriFullScreenQuad* postQuad;
+static float postTime;
 
 static Mode mode = MODE_TITLE;
 static bool showUi = true;
@@ -47,7 +54,7 @@ static TriVector3 playerVelocity;
 static bool playerOnFloor;
 static double titleTime;
 static float exposureEV = 0;
-static float sunStrength = 1.0f;
+static float sunStrength = 1.6f;   /* with the post pass; Afterlight's radiance times this */
 static bool resumeHovered;
 static bool posed;   /* pose= URL knob: hold still for screenshots */
 
@@ -175,7 +182,8 @@ static const float GRID_ORIGIN[3] = { -14.95f, -2.91f, -31.9f };
 static float* probes;        /* [z][y][x][side][rgb], decoded */
 static uint8_t* probeValid;  /* probes buried in walls are black: skipped when blending */
 static float outsideIrradiance[6][3];
-static float giScale = 0.2f;
+static float giScale = 0.5f;
+static float giTint[3] = { 0.65f, 1.0f, 1.7f };   /* the bake reads warm next to Afterlight's grade */
 static bool useVertexColors = true;
 static const char* colorParam;   /* gi= URL knob, for checking the baked light against the sun */ /* the yard is outside the grid: one ambient cube for it */
 
@@ -237,6 +245,116 @@ static void probe_irradiance(const float p[3], const float n[3], float out[3]) {
         wsum += w;
     }
     for (int c = 0; c < 3; c++) out[c] = wsum > 1e-6f ? IRRADIANCE_SCALE * acc[c] / wsum : 0.0f;
+}
+
+/* Per-pixel GI: the probes as a three.js LightProbeGrid. Each probe's six-sided ambient cube
+   becomes the nine L2 spherical harmonics coefficients that reproduce it best (least squares
+   over the sphere; the fit is linear, so one 9x6 matrix serves every probe). Probes buried in
+   walls take the average of their valid neighbors, so the filter doesn't pull in black. */
+static bool usePerPixelGI = true;
+static TriLightProbeGrid* probeGrid;
+
+static void cube_to_sh_matrix(float P[9][6]) {
+    double BtB[9][18] = { { 0 } }, BtA[9][6] = { { 0 } };
+    const int N = 4096;
+    for (int i = 0; i < N; i++) {   /* Fibonacci sphere */
+        double y = 1.0 - (i + 0.5) * 2.0 / N, r = sqrt(1.0 - y * y), phi = i * 2.399963229728653;
+        double x = cos(phi) * r, z = sin(phi) * r;
+        /* the shader's basis, scale factors included */
+        double b[9] = { 0.886227, 1.023328 * y, 1.023328 * z, 1.023328 * x, 0.858086 * x * y, 0.858086 * y * z,
+                        0.743125 * z * z - 0.247708, 0.858086 * x * z, 0.429043 * (x * x - y * y) };
+        double a[6] = { x > 0 ? x * x : 0, x < 0 ? x * x : 0, y > 0 ? y * y : 0, y < 0 ? y * y : 0, z > 0 ? z * z : 0, z < 0 ? z * z : 0 };
+        for (int j = 0; j < 9; j++) {
+            for (int k = 0; k < 9; k++) BtB[j][k] += b[j] * b[k];
+            for (int k = 0; k < 6; k++) BtA[j][k] += b[j] * a[k];
+        }
+    }
+    for (int j = 0; j < 9; j++) BtB[j][9 + j] = 1;   /* Gauss-Jordan inverse */
+    for (int c = 0; c < 9; c++) {
+        int piv = c;
+        for (int r = c + 1; r < 9; r++) if (fabs(BtB[r][c]) > fabs(BtB[piv][c])) piv = r;
+        for (int k = 0; k < 18; k++) { double t = BtB[c][k]; BtB[c][k] = BtB[piv][k]; BtB[piv][k] = t; }
+        double d = BtB[c][c];
+        for (int k = 0; k < 18; k++) BtB[c][k] /= d;
+        for (int r = 0; r < 9; r++) {
+            if (r == c) continue;
+            double f = BtB[r][c];
+            for (int k = 0; k < 18; k++) BtB[r][k] -= f * BtB[c][k];
+        }
+    }
+    for (int j = 0; j < 9; j++)
+        for (int k = 0; k < 6; k++) {
+            double acc = 0;
+            for (int m = 0; m < 9; m++) acc += BtB[j][9 + m] * BtA[m][k];
+            P[j][k] = (float)acc;
+        }
+}
+
+static void build_probe_grid(void) {
+    size_t n = (size_t)GRID_X * GRID_Y * GRID_Z;
+    /* fill buried probes from their neighbors, a few rings deep */
+    uint8_t* valid = (uint8_t*)malloc(n);
+    memcpy(valid, probeValid, n);
+    float* cube = (float*)malloc(n * 18 * sizeof(float));
+    memcpy(cube, probes, n * 18 * sizeof(float));
+    for (int pass = 0; pass < 3; pass++) {
+        uint8_t* next = (uint8_t*)malloc(n);
+        memcpy(next, valid, n);
+        for (int z = 0; z < GRID_Z; z++)
+            for (int y = 0; y < GRID_Y; y++)
+                for (int x = 0; x < GRID_X; x++) {
+                    size_t p = ((size_t)z * GRID_Y + y) * GRID_X + x;
+                    if (valid[p]) continue;
+                    float acc[18] = { 0 }; int count = 0;
+                    for (int dz = -1; dz <= 1; dz++)
+                        for (int dy = -1; dy <= 1; dy++)
+                            for (int dx = -1; dx <= 1; dx++) {
+                                int xx = x + dx, yy = y + dy, zz = z + dz;
+                                if (xx < 0 || yy < 0 || zz < 0 || xx >= GRID_X || yy >= GRID_Y || zz >= GRID_Z) continue;
+                                size_t q = ((size_t)zz * GRID_Y + yy) * GRID_X + xx;
+                                if (!valid[q]) continue;
+                                for (int k = 0; k < 18; k++) acc[k] += cube[q * 18 + k];
+                                count++;
+                            }
+                    if (!count) continue;
+                    for (int k = 0; k < 18; k++) cube[p * 18 + k] = acc[k] / count;
+                    next[p] = 1;
+                }
+        free(valid);
+        valid = next;
+    }
+    free(valid);
+    float P[9][6];
+    cube_to_sh_matrix(P);
+    float* sh = (float*)malloc(n * 27 * sizeof(float));
+    const float scale = IRRADIANCE_SCALE * giScale;
+    for (size_t p = 0; p < n; p++)
+        for (int j = 0; j < 9; j++)
+            for (int c = 0; c < 3; c++) {
+                float acc = 0;
+                for (int k = 0; k < 6; k++) acc += P[j][k] * cube[p * 18 + k * 3 + c];
+                sh[p * 27 + j * 3 + c] = acc * scale * giTint[c];
+            }
+    free(cube);
+    probeGrid = tri_light_probe_grid_new(GRID_X * GRID_STEP, GRID_Y * GRID_STEP, GRID_Z * GRID_STEP, GRID_X, GRID_Y, GRID_Z);
+    /* probe (0,0,0) sits at GRID_ORIGIN, half a cell inside the volume */
+    probeGrid->position = tri_vec3(GRID_ORIGIN[0] + (GRID_X - 1) * GRID_STEP * 0.5f,
+                                   GRID_ORIGIN[1] + (GRID_Y - 1) * GRID_STEP * 0.5f,
+                                   GRID_ORIGIN[2] + (GRID_Z - 1) * GRID_STEP * 0.5f);
+    tri_light_probe_grid_update_bounding_box(probeGrid);
+    tri_light_probe_grid_set_coefficients(probeGrid, sh);
+    free(sh);
+}
+
+/* true when the grid lights this point (the shader's test: half a cell along the normal) */
+static bool in_probe_grid(const float p[3], const float nrm[3]) {
+    const int dims[3] = { GRID_X, GRID_Y, GRID_Z };
+    for (int a = 0; a < 3; a++) {
+        float lo = GRID_ORIGIN[a] - GRID_STEP * 0.5f, hi = lo + dims[a] * GRID_STEP;
+        float q = p[a] + nrm[a] * GRID_STEP * 0.5f;
+        if (q < lo - GRID_STEP * 0.01f || q > hi + GRID_STEP * 0.01f) return false;
+    }
+    return true;
 }
 
 /* average of the grid's top layer, standing in for the yard's own probes */
@@ -367,14 +485,35 @@ static bool load_scene(void) {
     headBytes = (headBytes + 3) & ~(size_t)3;
     const uint8_t* blob = data + headBytes;
 
-    TriMeshStandardMaterial** materials = (TriMeshStandardMaterial**)calloc(counts[0], sizeof(*materials));
+    /* one material per (material, wetness). With the final pass on, glossy and wet materials
+       tell it how much they mirror through their alpha (NoBlending keeps the alpha as written):
+       [0.5, 1) mirror everywhere, r = (1 - a) * 2; [0.25, 0.5) wet in puddles, r = (0.5 - a) * 4 */
+    TriMeshStandardMaterial** materials = (TriMeshStandardMaterial**)calloc(counts[0] * 4, sizeof(*materials));
     batchGeometries = (TriBufferGeometry**)calloc(batchCount, sizeof(*batchGeometries));
     for (int bi = 0; bi < batchCount; bi++) {
         const PackBatch* b = &batchInfo[bi];
         const PackMaterial* pm = &mats[b->material];
-        if (!materials[b->material]) materials[b->material] = make_material(pm);
+        int wet = b->wet > 3 ? 3 : (int)b->wet;
+        if (!usePost) wet = 0;
+        int mi = (int)b->material * 4 + wet;
+        if (!materials[mi]) {
+            TriMeshStandardMaterial* m = make_material(pm);
+            materials[mi] = m;
+            if (wet == 3) {   /* the deep end's standing water: black, glossy, opaque */
+                m->color = tri_color_rgb(0.012f, 0.016f, 0.014f);
+                m->roughness = 0.05f;
+                m->transparent = false;
+                m->depthWrite = true;
+            }
+            if (usePost && !m->transparent && m->alphaTest == 0) {
+                float gloss = 1.0f - fminf(fmaxf((m->roughness - 0.1f) / 0.32f, 0.0f), 1.0f);
+                gloss = gloss * gloss * (3.0f - 2.0f * gloss);
+                if (wet == 1 || wet == 2) { m->opacity = 0.5f - 0.7f * 0.25f; m->blending = TRI_NO_BLENDING; }
+                else if (gloss > 0.05f) { m->opacity = 1.0f - gloss * 0.5f; m->blending = TRI_NO_BLENDING; }
+            }
+        }
         /* a few decal textures are drawn by Afterlight at runtime and aren't content files */
-        if (pm->map[0] && !materials[b->material]->map) continue;
+        if (pm->map[0] && !materials[mi]->map) continue;
         size_t n = b->vertexCount;
         int16_t* qpos = (int16_t*)malloc(n * 6);
         unshuffle(blob + b->position, qpos, n * 3, 2);
@@ -404,10 +543,16 @@ static bool load_scene(void) {
             float contact = col[i * 4 + 3] / 255.0f;
             for (int c = 0; c < 3; c++) { float t = col[i * 4 + c] / 255.0f; col[i * 4 + c] = (uint8_t)(t * t * 255.0f + 0.5f); }
             col[i * 4 + 3] = 255;
-            float e[3];
-            probe_irradiance(&pos[i * 3], nn, e);
+            float e[3] = { 0, 0, 0 };
             float occlusion = (1.0f - 0.45f * contact) * giScale;
-            for (int c = 0; c < 3; c++) irr[i * 4 + c] = float_to_half(e[c] * occlusion);
+            if (usePerPixelGI && in_probe_grid(&pos[i * 3], nn)) {
+                /* the grid lights it per pixel; contact occlusion darkens the tint instead */
+                float k = 1.0f - 0.35f * contact;
+                for (int c = 0; c < 3; c++) col[i * 4 + c] = (uint8_t)(col[i * 4 + c] * k + 0.5f);
+            } else {
+                probe_irradiance(&pos[i * 3], nn, e);
+            }
+            for (int c = 0; c < 3; c++) irr[i * 4 + c] = float_to_half(e[c] * occlusion * giTint[c]);
             irr[i * 4 + 3] = 0;
         }
         TriBufferGeometry* g = tri_buffer_geometry_new();
@@ -418,7 +563,7 @@ static bool load_scene(void) {
         tri_buffer_geometry_set_attribute(g, "color", tri_buffer_attribute_new_typed(col, TRI_UINT8, (int)n, 4, true));
         tri_buffer_geometry_set_attribute(g, "irradiance", tri_buffer_attribute_new_typed(irr, TRI_FLOAT16, (int)n, 4, false));
         tri_buffer_geometry_set_index(g, tri_index_attribute_new(idx, (int)b->indexCount));
-        TriMesh* mesh = tri_mesh_new(g, materials[b->material]);
+        TriMesh* mesh = tri_mesh_new(g, materials[mi]);
         mesh->castShadow = (b->flags & 1) != 0;
         mesh->receiveShadow = true;
         tri_object3d_add(level, mesh);
@@ -437,7 +582,8 @@ static bool load_scene(void) {
 
 static void build_lights(void) {
     /* Afterlight's low evening sun through the west windows: radiance (15.8, 8.29, 3.48) */
-    sun = tri_directional_light_new(0xff8638, SUN_INTENSITY * sunStrength);
+    sun = tri_directional_light_new(0xffffff, SUN_INTENSITY * sunStrength);
+    sun->color = tri_color_rgb(1.0f, 8.29f / 15.8f, 3.48f / 15.8f);   /* linear, not an sRGB hex */
     TriVector3 dir = tri_vec3_normalize(tri_vec3(-0.8686f, 0.2885f, -0.4029f));
     sun->position = tri_vec3_add(tri_vec3(-4.5f, 0, 0), tri_vec3_multiply_scalar(dir, 45.0f));
     sun->target->position = tri_vec3(-4.5f, 0, 0);
@@ -667,6 +813,91 @@ static void on_resize(void* user) {
     tri_renderer_set_size(renderer, tri_window_inner_width(), tri_window_inner_height());
 }
 
+static void post_size(void) {
+    int w, h;
+    tri_renderer_get_size(renderer, &w, &h);
+    float pr = tri_renderer_get_pixel_ratio(renderer);
+    int pw = (int)(w * pr), ph = (int)(h * pr);
+    if (pw < 1) pw = 1;
+    if (ph < 1) ph = 1;
+    if (!sceneTarget) {
+        TriRenderTargetOptions o = { 0 };
+        o.type = TRI_HALF_FLOAT_TYPE;
+        o.depthTexture = true;
+        sceneTarget = tri_render_target_new(pw, ph, &o);
+    } else if (sceneTarget->width != pw || sceneTarget->height != ph) {
+        tri_render_target_set_size(sceneTarget, pw, ph);
+    }
+    tri_shader_material_set_vec2(postMaterial, "resolution", tri_vec2((float)pw, (float)ph));
+}
+
+static void build_post(void) {
+    postMaterial = tri_shader_material_new(&tri_shader_al_post);
+    postQuad = tri_full_screen_quad_new(postMaterial);
+    post_size();
+    TriVector3 dir = tri_vec3_normalize(tri_vec3_sub(sun->position, sun->target->position));
+    tri_shader_material_set_vec3(postMaterial, "sunDir", dir);
+    float k = sunStrength;
+    tri_shader_material_set_vec3(postMaterial, "sunColor", tri_vec3(15.8f * k, 8.29f * k, 3.48f * k));
+    float haze = 0.6f, wb[3] = { 1.0f, 1.0f, 1.0f };
+    const char* hz = tri_url_search_param("haze");
+    if (hz) haze = (float)atof(hz);
+    const char* wbParam = tri_url_search_param("wb");
+    if (wbParam) sscanf(wbParam, "%f,%f,%f", &wb[0], &wb[1], &wb[2]);
+    tri_shader_material_set_vec3(postMaterial, "hazeColor", tri_vec3(0.050f * haze, 0.040f * haze, 0.032f * haze));
+    tri_shader_material_set_vec3(postMaterial, "whiteBalance", tri_vec3(wb[0], wb[1], wb[2]));
+    const char* algaeParam = tri_url_search_param("algae");
+    tri_shader_material_set_vec4(postMaterial, "basinMin", tri_vec4(-11.6f, -2.95f, -12.6f, algaeParam ? (float)atof(algaeParam) : 1.0f));
+    tri_shader_material_set_vec3(postMaterial, "basinMax", tri_vec3(-1.4f, -0.05f, 12.6f));
+    /* where Afterlight lays its wet layers: the hall deck, the basin floor */
+    const char* wetParam = tri_url_search_param("wet");
+    float wetK = wetParam ? (float)atof(wetParam) : 1.0f;
+    tri_shader_material_set_vec4(postMaterial, "wetMin0", tri_vec4(-14.5f, -0.25f, -31.5f, 0.75f * wetK));
+    tri_shader_material_set_vec3(postMaterial, "wetMax0", tri_vec3(5.5f, 0.12f, 17.5f));
+    tri_shader_material_set_vec4(postMaterial, "wetMin1", tri_vec4(-11.5f, -2.95f, -12.5f, 0.9f * wetK));
+    tri_shader_material_set_vec3(postMaterial, "wetMax1", tri_vec3(-1.5f, -2.45f, 12.5f));
+    float knob[9] = { 0.003f, 30.0f, 0.10f, 0.012f, 0.55f, 0.012f, 0.035f, 1.0f, 1.0f };
+    const char* names[9] = { "density", "maxDistance", "distortion", "fringe", "vignette", "flare", "grain", "shafts", "reflections" };
+    for (int i = 0; i < 9; i++) {
+        const char* v = tri_url_search_param(names[i]);
+        tri_shader_material_set_float(postMaterial, names[i], v ? (float)atof(v) : knob[i]);
+    }
+}
+
+/* scene -> HDR target with depth, then one full-screen pass to the canvas */
+static void render_post(float delta) {
+    postTime += delta;
+    post_size();
+    tri_renderer_set_render_target(renderer, sceneTarget);
+    tri_renderer_render(renderer, scene, camera);
+    tri_renderer_set_render_target(renderer, NULL);
+
+    TriCamera* cam = (TriCamera*)camera;
+    tri_shader_material_set_texture(postMaterial, "tScene", sceneTarget->texture);
+    tri_shader_material_set_texture(postMaterial, "tDepth", sceneTarget->depthTexture);
+    if (sun->shadow->map) tri_shader_material_set_texture(postMaterial, "tShadow", sun->shadow->map->depthTexture);
+    tri_shader_material_set_mat4(postMaterial, "shadowMatrix", &sun->shadow->matrix);
+    tri_shader_material_set_mat4(postMaterial, "projInverse", &cam->projectionMatrixInverse);
+    tri_shader_material_set_mat4(postMaterial, "camWorld", &cam->matrixWorld);
+    tri_shader_material_set_vec3(postMaterial, "camPos", camera->position);
+    TriMatrix4 vp = tri_mat4_multiply(&cam->projectionMatrix, &cam->matrixWorldInverse);
+    tri_shader_material_set_mat4(postMaterial, "viewProj", &vp);
+    tri_shader_material_set_vec2(postMaterial, "nearFar", tri_vec2(camera->near, camera->far));
+    tri_shader_material_set_float(postMaterial, "time", postTime);
+
+    /* where the sun is on screen */
+    TriVector3 dir = tri_vec3_normalize(tri_vec3_sub(sun->position, sun->target->position));
+    TriVector3 far = tri_vec3_add(camera->position, tri_vec3_multiply_scalar(dir, 100.0f));
+    TriVector3 v = tri_vec3_apply_matrix4(far, &cam->matrixWorldInverse);
+    TriVector4 ss = tri_vec4(0, 0, 0, 0);
+    if (v.z < 0) {
+        TriVector3 ndc = tri_vec3_apply_matrix4(v, &cam->projectionMatrix);
+        ss = tri_vec4(ndc.x * 0.5f + 0.5f, ndc.y * 0.5f + 0.5f, 1, 0);
+    }
+    tri_shader_material_set_vec4(postMaterial, "sunScreen", ss);
+    tri_full_screen_quad_render(postQuad, renderer);
+}
+
 static void animate(double time, void* user) {
     (void)user;
     tri_timer_update(&timer, time);
@@ -682,7 +913,8 @@ static void animate(double time, void* user) {
         }
         if (camera->position.y < -10) reset_player();
     }
-    tri_renderer_render(renderer, scene, camera);
+    if (usePost) render_post(delta);
+    else tri_renderer_render(renderer, scene, camera);
     if (showUi) draw_ui();
 }
 
@@ -690,7 +922,10 @@ int main(void) {
     const char* uiParam = tri_url_search_param("ui");
     showUi = !(uiParam && strcmp(uiParam, "0") == 0);
 
-    renderer = tri_renderer_new(&(TriRendererParameters){ .antialias = true, .outputBufferType = TRI_HALF_FLOAT_TYPE });
+    const char* postParam = tri_url_search_param("post");   /* post=0: the renderer's own HDR output and effects */
+    usePost = !(postParam && strcmp(postParam, "0") == 0);
+    renderer = tri_renderer_new(&(TriRendererParameters){ .antialias = true,
+                                                         .outputBufferType = usePost ? TRI_UNSIGNED_BYTE_TYPE : TRI_HALF_FLOAT_TYPE });
     /* phones: cap the pixel ratio, the scene is fill-rate heavy */
     tri_renderer_set_pixel_ratio(renderer, fminf(tri_window_device_pixel_ratio(), 1.5f));
     tri_renderer_set_size(renderer, tri_window_inner_width(), tri_window_inner_height());
@@ -712,11 +947,19 @@ int main(void) {
     tri_object3d_add(scene, level);
     const char* giParam = tri_url_search_param("gi");
     if (giParam) giScale = (float)atof(giParam);
+    const char* gtParam = tri_url_search_param("gt");
+    if (gtParam) sscanf(gtParam, "%f,%f,%f", &giTint[0], &giTint[1], &giTint[2]);
     colorParam = tri_url_search_param("color");
     const char* vcParam = tri_url_search_param("vc");
     if (vcParam) useVertexColors = atoi(vcParam) != 0;
+    const char* pgParam = tri_url_search_param("pgrid");   /* pgrid=0: per-vertex GI only */
+    if (pgParam) usePerPixelGI = atoi(pgParam) != 0;
     bool loaded = load_probes();
     if (loaded) estimate_outside();
+    if (loaded && usePerPixelGI) {
+        build_probe_grid();
+        tri_object3d_add(scene, probeGrid);
+    }
     if (!(loaded && load_scene())) {
         contentMissing = true;
         fprintf(stderr, "afterlight: content missing, see tools/afterlight/\n");
@@ -731,8 +974,9 @@ int main(void) {
     void* effects[2] = { autoExposure, bloom };
     const char* fx = tri_url_search_param("fx");   /* fx=0: no effects, fx=1: exposure only */
     /* Afterlight keeps a fixed exposure; auto exposure (fx=1) is there for testing */
-    tri_renderer_set_effects(renderer, effects, fx ? atoi(fx) : 0);
-    renderer->toneMappingExposure = 4.0f;
+    if (!usePost) tri_renderer_set_effects(renderer, effects, fx ? atoi(fx) : 0);
+    else build_post();
+    renderer->toneMappingExposure = usePost ? 2.0f : 4.0f;
     const char* expParam = tri_url_search_param("exp");
     if (expParam) renderer->toneMappingExposure = (float)atof(expParam);
     const char* keyParam = tri_url_search_param("key");

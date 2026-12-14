@@ -130,6 +130,9 @@ typedef struct TriRendererInternal {
     /* fallback resources for unused bind slots */
     sg_image   whiteImage, cubeImage, depthImage, dfgImage, boneImage;
     sg_view    whiteView, cubeView, depthView, dfgView, boneView;
+    sg_image   probeImage;          /* 1x1x1 fallback for the probe grid atlas */
+    sg_view    probeView;
+    TriLightProbeGrid* probeGrid;   /* the grid lighting this render (highest priority) */
     sg_sampler linearSampler, nearestSampler, shadowSampler, shadowSamplerNearest;
     bool       topLeftOrigin; /* D3D11 / Metal: render targets are flipped to the GL layout */
 
@@ -382,6 +385,11 @@ static void tri__gfx_init(void) {
     in->dfgImage = sg_make_image(&(sg_image_desc){ .width = 16, .height = 16, .pixel_format = SG_PIXELFORMAT_RG16F,
                                                    .data = { tri__dfg_lut, sizeof(tri__dfg_lut) }, .label = "trident-dfg-lut" });
     in->dfgView = tri__make_texture_view(in->dfgImage);
+    uint32_t black = 0;
+    in->probeImage = sg_make_image(&(sg_image_desc){ .type = SG_IMAGETYPE_3D, .width = 1, .height = 1, .num_slices = 1,
+                                                     .pixel_format = SG_PIXELFORMAT_RGBA8, .data = { &black, 4 },
+                                                     .label = "trident-probe-fallback" });
+    in->probeView = tri__make_texture_view(in->probeImage);
 
     in->linearSampler = tri__sampler(in, TRI_LINEAR_FILTER, TRI_LINEAR_FILTER, TRI_CLAMP_TO_EDGE_WRAPPING, TRI_CLAMP_TO_EDGE_WRAPPING, 1, false);
     in->nearestSampler = tri__sampler(in, TRI_NEAREST_FILTER, TRI_NEAREST_FILTER, TRI_CLAMP_TO_EDGE_WRAPPING, TRI_CLAMP_TO_EDGE_WRAPPING, 1, false);
@@ -571,10 +579,46 @@ void tri__renderer_release_texture(TriTexture* t) {
     if (t) tri__release_texture_gpu(t);
 }
 
+/* Data3DTexture: one level, no flip */
+static void tri__upload_texture_3d(TriTexture* t) {
+    int w = t->image.width, h = t->image.height, depth = t->image.depth > 0 ? t->image.depth : 1;
+    size_t n = (size_t)w * (size_t)h * (size_t)depth;
+    sg_pixel_format fmt = tri__texture_pixel_format(t);
+    const void* data = t->image.data;
+    size_t bytes = tri__texel_size(t) * n;
+    uint16_t* half = NULL;
+    if (t->type == TRI_FLOAT_TYPE && (t->minFilter != TRI_NEAREST_FILTER || t->magFilter != TRI_NEAREST_FILTER) &&
+        !sg_query_pixelformat(fmt).filter) {
+        size_t count = n * (size_t)tri__texture_channels(t->format);
+        half = (uint16_t*)tri__alloc(count * 2);
+        for (size_t i = 0; i < count; i++) half[i] = tri__f32_to_f16(((const float*)data)[i]);
+        TriTexture half16 = *t;
+        half16.type = TRI_HALF_FLOAT_TYPE;
+        fmt = tri__texture_pixel_format(&half16);
+        data = half;
+        bytes = count * 2;
+    }
+    sg_image_desc d = { 0 };
+    d.type = SG_IMAGETYPE_3D;
+    d.width = w;
+    d.height = h;
+    d.num_slices = depth;
+    d.num_mipmaps = 1;
+    d.pixel_format = fmt;
+    d.data.ptr = data;
+    d.data.size = bytes;
+    d.label = "trident-texture-3d";
+    sg_image img = sg_make_image(&d);
+    tri__free(half);
+    t->_gpuImage = img.id;
+    t->_gpuView = tri__make_texture_view(img).id;
+}
+
 static void tri__upload_texture(TriRendererInternal* in, TriTexture* t) {
     (void)in;
     tri__release_texture_gpu(t);
     if (!t->image.data || t->image.width <= 0 || t->image.height <= 0) return;
+    if (t->isData3DTexture) { tri__upload_texture_3d(t); return; }
     int w = t->image.width, h = t->image.height;
     size_t texel = tri__texel_size(t);
     size_t rowBytes = texel * (size_t)w;
@@ -1202,6 +1246,17 @@ static void tri__project_object(TriRenderer* r, TriObject3D* o, const TriCamera*
             L->ambientLightColor[2] += l->color.b * l->intensity;
             break;
         }
+        case TRI_LIGHT_PROBE_GRID: {
+            /* one grid per render: the highest priority, the latest on ties */
+            TriLightProbeGrid* g = (TriLightProbeGrid*)o;
+            if (g->texture && (!in->probeGrid || g->priority >= in->probeGrid->priority)) {
+                in->probeGrid = g;
+                tri__set4(L->probesMin, g->boundingBox.min.x, g->boundingBox.min.y, g->boundingBox.min.z, 1);
+                tri__set4(L->probesMax, g->boundingBox.max.x, g->boundingBox.max.y, g->boundingBox.max.z, 0);
+                tri__set4(L->probesResolution, g->resolution.x, g->resolution.y, g->resolution.z, 0);
+            }
+            break;
+        }
         case TRI_HEMISPHERE_LIGHT: {
             TriHemisphereLight* l = (TriHemisphereLight*)o;
             TriVector3 d = tri_vec3_transform_direction(tri_vec3_set_from_matrix_position(&o->matrixWorld), view);
@@ -1525,6 +1580,13 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
     }
     bind.views[VIEW_lightMap] = lightMapView;
     bind.samplers[SMP_lightMapSampler] = lightMapSampler;
+    bind.views[VIEW_probesSH] = in->probeView;
+    if (in->probeGrid && !ctx->depthOnly) {
+        sg_view pv;
+        sg_sampler ps;
+        if (tri__texture_binding(in, in->probeGrid->texture, &pv, &ps)) bind.views[VIEW_probesSH] = pv;
+    }
+    bind.samplers[SMP_probesSampler] = in->linearSampler;
     bind.views[VIEW_dfgLUT] = in->dfgView;
     bind.samplers[SMP_dfgSampler] = in->linearSampler;
     bind.views[VIEW_shadowMap0] = in->depthView;
@@ -1570,7 +1632,7 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
     fs_material_t fm;
     memset(&fm, 0, sizeof(fm));
     TriColor emissive = tri_color_multiply_scalar(mv.emissive, mv.emissiveIntensity);
-    tri__set4(fm.diffuse, mv.color.r, mv.color.g, mv.color.b, m->transparent ? m->opacity : 1.0f);
+    tri__set4(fm.diffuse, mv.color.r, mv.color.g, mv.color.b, m->opacity);
     tri__set4(fm.emissive, emissive.r, emissive.g, emissive.b, 0);
     tri__set4(fm.specular, mv.specular.r, mv.specular.g, mv.specular.b, fmaxf(mv.shininess, 1e-4f));
     tri__set4(fm.pbr, mv.roughness, mv.metalness, mv.aoMapIntensity, envIntensity);
@@ -1580,7 +1642,9 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
     bool toScreen = ctx->toScreen;
     float toneMapping = (toScreen && m->toneMapped) ? tri__tone_mapping_id(r->toneMapping) : 0;
     bool srgbOut = tri__srgb_output(r, toScreen);
-    tri__set4(fm.output0, col ? 1.0f : 0.0f, toneMapping, r->toneMappingExposure, srgbOut ? 1.0f : 0.0f);
+    /* three.js OPAQUE: a non-transparent, normally blended material writes alpha 1 */
+    bool opaque = !m->transparent && m->blending == TRI_NORMAL_BLENDING;
+    tri__set4(fm.output0, (col ? 1.0f : 0.0f) + (opaque ? 2.0f : 0.0f), toneMapping, r->toneMappingExposure, srgbOut ? 1.0f : 0.0f);
     if (ctx->scene && ctx->scene->fog.type != TRI_FOG_NONE && m->fog) {
         TriFog* f = &ctx->scene->fog;
         TriColor fc = f->color;
@@ -2248,6 +2312,7 @@ static void tri__render_scene(TriRenderer* r, void* sceneArg, void* cameraArg) {
     in->itemOrder = 0;
     in->shadowCount = 0;
     in->dirCount = in->pointCount = in->spotCount = 0;
+    in->probeGrid = NULL;
     memset(&in->lights, 0, sizeof(in->lights));
     TriMatrix4 viewProj = tri_mat4_multiply(&camera->projectionMatrix, &camera->matrixWorldInverse);
     tri__project_object(r, scene, camera, &viewProj);

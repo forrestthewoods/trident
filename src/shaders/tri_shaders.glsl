@@ -175,7 +175,7 @@ layout(binding=1) uniform fs_material {
     vec4 maps0;          // x: map, y: normalMap, z: roughnessMap, w: metalnessMap (1 = present)
     vec4 maps1;          // x: aoMap, y: emissiveMap, z: envMap, w: alphaTest
     vec4 shading;        // xy: normalScale, z: flatShading, w: side (0 front, 1 back, 2 double)
-    vec4 output0;        // x: vertexColors, y: toneMapping, z: toneMappingExposure, w: sRGB output
+    vec4 output0;        // x: vertexColors + 2 * opaque, y: toneMapping, z: toneMappingExposure, w: sRGB output
     vec4 fogColor;       // rgb: color (output space), a: fog type (0 none, 1 linear, 2 exp2)
     vec4 fogParams;      // x: near, y: far, z: density, w: envMap max mip
     vec4 lightMapParams; // x: lightMap present, y: lightMapIntensity
@@ -205,6 +205,9 @@ layout(binding=2) uniform fs_lights {
     vec4 shadowParams2[MAX_SHADOWS];              // x: intensity, y: 1 VSM, 2 PCSS
     vec4 pcssParams[MAX_SHADOWS];                 // x: penumbra scale, y: max radius (uv), z: 1 perspective, w: 1 / near
     vec4 pcssParams2[MAX_SHADOWS];                // x: near, y: far
+    vec4 probesMin;                               // LightProbeGrid bounds; w: 1 when a grid is present
+    vec4 probesMax;
+    vec4 probesResolution;                        // probes along x, y, z
 };
 
 layout(binding=0) uniform texture2D map;
@@ -223,6 +226,7 @@ layout(binding=9) uniform texture2D shadowMap1;
 layout(binding=11) uniform texture2D shadowVSM0;
 layout(binding=12) uniform texture2D shadowVSM1;
 layout(binding=13) uniform texture2D lightMap;
+layout(binding=14) uniform texture3D probesSH;
 
 layout(binding=0) uniform sampler mapSampler;
 layout(binding=1) uniform sampler normalMapSampler;
@@ -238,6 +242,7 @@ layout(binding=10) uniform sampler vsmSampler;
 layout(binding=11) uniform sampler lightMapSampler;
 @sampler_type shadowRawSampler nonfiltering
 layout(binding=12) uniform sampler shadowRawSampler;
+layout(binding=13) uniform sampler probesSampler;
 
 in vec3 vNormal;
 in vec3 vViewPosition;
@@ -505,6 +510,7 @@ vec3 toneMap(vec3 color, float type, float exposure) {
 
 // tonemapping_fragment, colorspace_fragment and fog_fragment, in three.js's order
 vec4 finalizeColor(vec4 color) {
+    if (output0.x > 1.5) color.a = 1.0;   // three.js opaque_fragment
     color.rgb = toneMap(color.rgb, output0.y, output0.z);
     if (output0.w > 0.5) color.rgb = sRGBTransferOETF(color.rgb);
     if (fogColor.a > 0.5) {
@@ -543,7 +549,7 @@ vec3 getLightMapIrradiance() {
 vec4 getDiffuseColor() {
     vec4 diffuseColor = diffuse;
     if (maps0.x > 0.5) diffuseColor *= texture(sampler2D(map, mapSampler), mapUv(UV_MAP));
-    if (output0.x > 0.5) diffuseColor *= vColor;
+    if (mod(output0.x, 2.0) > 0.5) diffuseColor *= vColor;
     else diffuseColor.rgb *= vColor.rgb; // instance colors arrive through vColor too
     if (maps1.w > 0.0 && diffuseColor.a < maps1.w) discard;
     return diffuseColor;
@@ -644,8 +650,53 @@ vec3 getIndirectIrradiance(vec3 normal) {
     return irradiance;
 }
 
+// lightprobes_pars_fragment (three.js LightProbeGrid): L2 SH irradiance from the probe atlas.
+// worldPos / worldNormal use the geometry normal, like three.js.
+vec3 getLightProbeGridIrradiance(vec3 viewPos, vec3 viewGeometryNormal) {
+    if (probesMin.w < 0.5) return vec3(0.0);
+    vec3 worldPos = (viewMatrixInverse * vec4(viewPos, 1.0)).xyz;
+    vec3 worldNormal = normalize((viewMatrixInverse * vec4(viewGeometryNormal, 0.0)).xyz);
+    vec3 res = probesResolution.xyz;
+    vec3 gridRange = probesMax.xyz - probesMin.xyz;
+    vec3 probeSpacing = gridRange / res;
+    vec3 samplePos = worldPos + worldNormal * probeSpacing * 0.5;
+    vec3 margin = probeSpacing * 0.01;
+    if (any(lessThan(samplePos, probesMin.xyz - margin)) || any(greaterThan(samplePos, probesMax.xyz + margin))) return vec3(0.0);
+    vec3 uvw = clamp((samplePos - probesMin.xyz) / gridRange, 0.5 / res, 1.0 - 0.5 / res);
+    float paddedSlices = res.z + 2.0;
+    float atlasDepth = 7.0 * paddedSlices;
+    float uvZBase = uvw.z * res.z + 1.0;
+    vec4 s0 = texture(sampler3D(probesSH, probesSampler), vec3(uvw.xy, uvZBase / atlasDepth));
+    vec4 s1 = texture(sampler3D(probesSH, probesSampler), vec3(uvw.xy, (uvZBase + paddedSlices) / atlasDepth));
+    vec4 s2 = texture(sampler3D(probesSH, probesSampler), vec3(uvw.xy, (uvZBase + 2.0 * paddedSlices) / atlasDepth));
+    vec4 s3 = texture(sampler3D(probesSH, probesSampler), vec3(uvw.xy, (uvZBase + 3.0 * paddedSlices) / atlasDepth));
+    vec4 s4 = texture(sampler3D(probesSH, probesSampler), vec3(uvw.xy, (uvZBase + 4.0 * paddedSlices) / atlasDepth));
+    vec4 s5 = texture(sampler3D(probesSH, probesSampler), vec3(uvw.xy, (uvZBase + 5.0 * paddedSlices) / atlasDepth));
+    vec4 s6 = texture(sampler3D(probesSH, probesSampler), vec3(uvw.xy, (uvZBase + 6.0 * paddedSlices) / atlasDepth));
+    vec3 c0 = s0.xyz;
+    vec3 c1 = vec3(s0.w, s1.xy);
+    vec3 c2 = vec3(s1.zw, s2.x);
+    vec3 c3 = s2.yzw;
+    vec3 c4 = s3.xyz;
+    vec3 c5 = vec3(s3.w, s4.xy);
+    vec3 c6 = vec3(s4.zw, s5.x);
+    vec3 c7 = s5.yzw;
+    vec3 c8 = s6.xyz;
+    float x = worldNormal.x, y = worldNormal.y, z = worldNormal.z;
+    vec3 result = c0 * 0.886227;
+    result += c1 * 2.0 * 0.511664 * y;
+    result += c2 * 2.0 * 0.511664 * z;
+    result += c3 * 2.0 * 0.511664 * x;
+    result += c4 * 2.0 * 0.429043 * x * y;
+    result += c5 * 2.0 * 0.429043 * y * z;
+    result += c6 * (0.743125 * z * z - 0.247708);
+    result += c7 * 2.0 * 0.429043 * x * z;
+    result += c8 * 0.429043 * (x * x - y * y);
+    return max(result, vec3(0.0));
+}
+
 // Lambert and Blinn-Phong (useSpecular selects Phong)
-vec3 shadeClassic(vec4 diffuseColor, vec3 normal, bool useSpecular) {
+vec3 shadeClassic(vec4 diffuseColor, vec3 normal, vec3 geometryNormal, bool useSpecular) {
     vec3 viewDir = normalize(vViewPosition);
     vec3 geometryPosition = -vViewPosition;
     vec3 worldNormal = normalize((viewMatrixInverse * vec4(normalize(vNormal), 0.0)).xyz);
@@ -661,7 +712,8 @@ vec3 shadeClassic(vec4 diffuseColor, vec3 normal, bool useSpecular) {
             if (useSpecular) directSpecular += irradiance * BRDF_BlinnPhong(light.direction, viewDir, normal, specular.rgb, specular.a);
         }
     }
-    vec3 indirectDiffuse = (getIndirectIrradiance(normal) + getLightMapIrradiance()) * BRDF_Lambert(diffuseColor.rgb);
+    vec3 indirectDiffuse = (getIndirectIrradiance(normal) + getLightMapIrradiance() +
+                            getLightProbeGridIrradiance(geometryPosition, geometryNormal)) * BRDF_Lambert(diffuseColor.rgb);
     indirectDiffuse *= getAmbientOcclusion();
     return directDiffuse + indirectDiffuse + directSpecular + getEmissive();
 }
@@ -688,7 +740,7 @@ void main() {
     vec4 diffuseColor = getDiffuseColor();
     vec3 geometryNormal;
     vec3 normal = getNormal(geometryNormal);
-    frag_color = finalizeColor(vec4(shadeClassic(diffuseColor, normal, false), diffuseColor.a));
+    frag_color = finalizeColor(vec4(shadeClassic(diffuseColor, normal, geometryNormal, false), diffuseColor.a));
 }
 @end
 
@@ -698,7 +750,7 @@ void main() {
     vec4 diffuseColor = getDiffuseColor();
     vec3 geometryNormal;
     vec3 normal = getNormal(geometryNormal);
-    frag_color = finalizeColor(vec4(shadeClassic(diffuseColor, normal, true), diffuseColor.a));
+    frag_color = finalizeColor(vec4(shadeClassic(diffuseColor, normal, geometryNormal, true), diffuseColor.a));
 }
 @end
 
@@ -748,7 +800,8 @@ void main() {
     }
 
     // indirect light: ambient / hemisphere irradiance, plus the environment map
-    vec3 irradiance = getIndirectIrradiance(normal) + getLightMapIrradiance();
+    vec3 irradiance = getIndirectIrradiance(normal) + getLightMapIrradiance() +
+                      getLightProbeGridIrradiance(geometryPosition, nonPerturbedNormal);
     vec3 iblIrradiance = vec3(0.0);
     vec3 radiance = vec3(0.0);
     if (maps1.z > 0.5) {
