@@ -38,6 +38,21 @@ void tri__renderer_release_texture(TriTexture* texture);
 void tri__renderer_release_render_target(TriRenderTarget* target);
 /* Environment caches (tri_environment.c): cube / PMREM render targets made from a texture. */
 void tri__environment_release(TriTexture* texture);
+/* Growable arrays used by the geometry generators (tri_geometry.c) */
+typedef struct { float* data; int len, cap; } TriFloatArray;
+typedef struct { uint32_t* data; int len, cap; } TriIndexArray;
+typedef struct {
+    TriFloatArray vertices, normals, uvs;
+    TriIndexArray indices;
+} TriGeometryBuilder;
+void tri__fa_push(TriFloatArray* a, float v);
+void tri__ia_push(TriIndexArray* a, uint32_t v);
+/* sets index, position, normal and uv on g and frees the builder's arrays */
+TriBufferGeometry* tri__builder_finish(TriGeometryBuilder* b, TriBufferGeometry* g);
+
+/* mapbox earcut (tri_earcut.c): data = x,y pairs; returns the index count, *triangles malloc'd */
+int tri__earcut(const double* data, int dataLen, const int* holeIndices, int holeCount, int** triangles);
+
 #define TRI_MAX_DEFERRED 32
 /* Queues fn to run at the start of the first frame when the GPU isn't up yet; returns
    false (and does nothing) when it is, so the caller runs the work now. */

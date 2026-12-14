@@ -49,6 +49,7 @@ Working and tested against three.js:
 - **Environment**: `scene.environment` / `scene.background` from an equirect texture, PMREMGenerator (r187 GGX VNDF + integration levels), CubeCamera, cube render targets with generated mipmaps, background blurriness/intensity.
 - **Animation**: AnimationMixer, AnimationAction (weights, fades, cross-fades with warping, loop/finished events, LoopOnce/Repeat/PingPong, additive blending), AnimationClip, Vector/Quaternion/Number KeyframeTracks (discrete, linear, glTF cubic spline).
 - **Post-processing**: EffectComposer, RenderPass, ShaderPass, UnrealBloomPass, OutputPass, FullScreenQuad, custom passes (TRI_PASS_FIELDS + methods).
+- **More geometry**: Cylinder, Cone, Circle, Ring, Lathe, Capsule, RoundedBox (addon), and Shape / Path with line, quadratic, cubic, spline and ellipse curves, holes, ShapeGeometry and ExtrudeGeometry with bevels (earcut triangulation). All cross-checked vertex for vertex against three.js.
 - **GPGPU**: GPUComputationRenderer (float ping-pong render targets, variables with dependencies, vertex-shader texture reads). Compute programs use `#include <gpucomputation_vertex>`; work that three.js does on the GPU during init runs at the start of the first frame.
 - **Skinning**: Bone, Skeleton (bone texture), SkinnedMesh (GPU skinning, shadows), SkeletonHelper.
 - **Loaders**: GLTFLoader (cgltf: meshes, PBR materials, textures and samplers, node hierarchy, skins, animations), UltraHDRLoader (gain-map JPEG HDR), Box3.

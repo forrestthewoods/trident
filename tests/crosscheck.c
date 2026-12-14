@@ -8,6 +8,8 @@
 #include "trident.h"
 
 #include <stdio.h>
+#include <math.h>
+#include <stdlib.h>
 
 static int first = 1;
 
@@ -33,6 +35,7 @@ static void out_color(const char* name, TriColor c) { float f[3] = { c.r, c.g, c
 static void out_attr(const char* name, const TriBufferAttribute* a) {
     int n = 0;
     begin(name);
+    if (!a) { end(); return; }
     for (int i = 0; i < a->count * a->itemSize; i++) {
         float v = a->arrayType == TRI_FLOAT32 ? ((const float*)a->array)[i]
                 : a->arrayType == TRI_UINT16 ? (float)((const uint16_t*)a->array)[i]
@@ -212,6 +215,74 @@ int main(void) {
     out_geometry("torus_knot", knot);
     TriBufferGeometry* torus = tri_torus_geometry_new(2, 0.5f, 6, 10, 5.0f);
     out_geometry("torus", torus);
+    out_geometry("cylinder", tri_cylinder_geometry_new(0.5f, 1.25f, 2, 7, 3, false, 0, 2 * TRI_PI));
+    out_geometry("cylinder_partial", tri_cylinder_geometry_new(1, 0.75f, 1.5f, 5, 2, false, 0.5f, 2.5f));
+    out_geometry("cylinder_open", tri_cylinder_geometry_new(1, 1, 1, 6, 1, true, 0, 2 * TRI_PI));
+    out_geometry("cone", tri_cone_geometry_new(1.5f, 2.5f, 9, 2, false, 0, 2 * TRI_PI));
+    out_geometry("circle", tri_circle_geometry_new(2, 10, 0.25f, 4.5f));
+    out_geometry("ring", tri_ring_geometry_new(0.5f, 1.75f, 9, 3, 0, 2 * TRI_PI));
+    {
+        TriVector2 pts[5] = { { 0, -1 }, { 0.75f, -0.5f }, { 1, 0.25f }, { 0.5f, 1 }, { 0.25f, 1.5f } };
+        out_geometry("lathe", tri_lathe_geometry_new(pts, 5, 11, 0.25f, 5.5f));
+        out_geometry("lathe_default", tri_lathe_geometry_new(NULL, 0, 12, 0, 2 * TRI_PI));
+    }
+    out_geometry("capsule", tri_capsule_geometry_new(0.5f, 1.5f, 4, 8, 2));
+    out_geometry("rounded_box", tri_rounded_box_geometry_new(2, 1.5f, 1, 2, 0.25f));
+    out_geometry("rounded_box_big_radius", tri_rounded_box_geometry_new(1, 3, 2, 3, 2));
+    {
+        /* Shape with a hole, curves of every kind */
+        TriShape* shape = tri_shape_new();
+        tri_path_move_to(shape, 0, 0);
+        tri_path_line_to(shape, 4, 0);
+        tri_path_quadratic_curve_to(shape, 5, 1, 4, 2);
+        tri_path_bezier_curve_to(shape, 3.5, 3, 2, 3.5, 1.5, 3);
+        TriVector2 sp[2] = { { 0.75f, 2.5f }, { 0.25f, 1.5f } };
+        tri_path_spline_thru(shape, sp, 2);
+        tri_path_line_to(shape, 0, 0);
+        TriPath* hole = tri_path_new();
+        tri_path_absarc(hole, 2, 1.25, 0.5, 0, 2 * 3.141592653589793, true);
+        tri_shape_add_hole(shape, hole);
+        TriPath* hole2 = tri_path_new();
+        tri_path_absellipse(hole2, 3.25, 1, 0.25, 0.5, 0, 2 * 3.141592653589793, false, 0.3);
+        tri_shape_add_hole(shape, hole2);
+        TriVector2* pts = NULL;
+        int n = tri_path_get_points(shape, 6, &pts);
+        out_floats("shape_points", (float*)pts, n * 2);
+        free(pts);
+        n = tri_path_get_spaced_points(shape, 17, &pts);
+        out_floats("shape_spaced_points", (float*)pts, n * 2);
+        free(pts);
+        float len = (float)tri_path_get_length(shape);
+        out_floats("shape_length", &len, 1);
+        out_geometry("shape_geometry", tri_shape_geometry_new(shape, 6));
+        out_geometry("shape_geometry_default", tri_shape_geometry_new(NULL, 12));
+        TriExtrudeGeometryOptions eo = tri_extrude_geometry_options();
+        eo.curveSegments = 5;
+        eo.steps = 2;
+        eo.depth = 1.5;
+        eo.bevelSegments = 2;
+        eo.bevelThickness = 0.25;
+        eo.bevelSize = 0.125;
+        out_geometry("extrude_bevel", tri_extrude_geometry_new(shape, &eo));
+        eo.bevelEnabled = false;
+        out_geometry("extrude_flat", tri_extrude_geometry_new(shape, &eo));
+        out_geometry("extrude_default", tri_extrude_geometry_new(NULL, NULL));
+        /* a big polygon (> 80 points) takes earcut's z-order path */
+        TriShape* star = tri_shape_new();
+        for (int i = 0; i < 120; i++) {
+            double a = i / 120.0 * 2 * 3.141592653589793, r = (i % 2) ? 1.0 : 2.0 + 0.25 * sin(a * 7);
+            if (i == 0) tri_path_move_to(star, r * cos(a), r * sin(a));
+            else tri_path_line_to(star, r * cos(a), r * sin(a));
+        }
+        TriPath* sh = tri_path_new();
+        tri_path_absarc(sh, 0.1, 0.05, 0.4, 0, 2 * 3.141592653589793, false);
+        tri_shape_add_hole(star, sh);
+        out_geometry("shape_star", tri_shape_geometry_new(star, 12));
+        TriShape* multi[2] = { star, shape };
+        out_geometry("shape_multi", tri_shape_geometry_new_multi(multi, 2, 4));
+        tri_path_dispose(shape);
+        tri_path_dispose(star);
+    }
     TriBufferGeometry* moved = tri_box_geometry_new(1, 1, 1, 1, 1, 1);
     tri_buffer_geometry_rotate_x(moved, 0.4f);
     tri_buffer_geometry_scale(moved, 2, 1, 0.5f);

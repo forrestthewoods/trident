@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { readFileSync } from 'node:fs';
 import { makeRandom } from './web/tri_random.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
 const out = {};
 const put = (name, arr) => { out[name] = Array.from(arr, Number); };
@@ -13,7 +14,7 @@ const q4 = (q) => [q.x, q.y, q.z, q.w];
 const eu = (e) => [e.x, e.y, e.z];
 const geo = (name, g) => {
   for (const a of ['position', 'normal', 'uv']) put(`${name}.${a}`, g.attributes[a].array);
-  put(`${name}.index`, g.index.array);
+  put(`${name}.index`, g.index ? g.index.array : []);
   put(`${name}.groups`, g.groups.flatMap((gr) => [gr.start, gr.count, gr.materialIndex]));
 };
 
@@ -103,6 +104,52 @@ geo('box', new THREE.BoxGeometry(1, 2, 3, 2, 3, 4));
 geo('sphere', new THREE.SphereGeometry(1.5, 8, 6));
 geo('sphere_partial', new THREE.SphereGeometry(1, 5, 4, 0.3, 4.0, 0.5, 1.5));
 geo('plane', new THREE.PlaneGeometry(2, 3, 2, 3));
+const f = Math.fround;
+geo('cylinder', new THREE.CylinderGeometry(0.5, 1.25, 2, 7, 3, false, 0, f(2 * Math.PI)));
+geo('cylinder_partial', new THREE.CylinderGeometry(1, 0.75, 1.5, 5, 2, false, 0.5, 2.5));
+geo('cylinder_open', new THREE.CylinderGeometry(1, 1, 1, 6, 1, true, 0, f(2 * Math.PI)));
+geo('cone', new THREE.ConeGeometry(1.5, 2.5, 9, 2, false, 0, f(2 * Math.PI)));
+geo('circle', new THREE.CircleGeometry(2, 10, 0.25, 4.5));
+geo('ring', new THREE.RingGeometry(0.5, 1.75, 9, 3, 0, f(2 * Math.PI)));
+geo('lathe', new THREE.LatheGeometry([[0, -1], [0.75, -0.5], [1, 0.25], [0.5, 1], [0.25, 1.5]].map(([x, y]) => new THREE.Vector2(x, y)), 11, 0.25, 5.5));
+geo('lathe_default', new THREE.LatheGeometry(undefined, 12, 0, f(2 * Math.PI)));
+geo('capsule', new THREE.CapsuleGeometry(0.5, 1.5, 4, 8, 2));
+{
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0);
+  shape.lineTo(4, 0);
+  shape.quadraticCurveTo(5, 1, 4, 2);
+  shape.bezierCurveTo(3.5, 3, 2, 3.5, 1.5, 3);
+  shape.splineThru([new THREE.Vector2(0.75, 2.5), new THREE.Vector2(0.25, 1.5)]);
+  shape.lineTo(0, 0);
+  const hole = new THREE.Path();
+  hole.absarc(2, 1.25, 0.5, 0, 2 * Math.PI, true);
+  shape.holes.push(hole);
+  const hole2 = new THREE.Path();
+  hole2.absellipse(3.25, 1, 0.25, 0.5, 0, 2 * Math.PI, false, 0.3);
+  shape.holes.push(hole2);
+  put('shape_points', shape.getPoints(6).flatMap((p) => [p.x, p.y]));
+  put('shape_spaced_points', shape.getSpacedPoints(17).flatMap((p) => [p.x, p.y]));
+  put('shape_length', [shape.getLength()]);
+  geo('shape_geometry', new THREE.ShapeGeometry(shape, 6));
+  geo('shape_geometry_default', new THREE.ShapeGeometry());
+  const eo = { curveSegments: 5, steps: 2, depth: 1.5, bevelSegments: 2, bevelThickness: 0.25, bevelSize: 0.125 };
+  geo('extrude_bevel', new THREE.ExtrudeGeometry(shape, eo));
+  geo('extrude_flat', new THREE.ExtrudeGeometry(shape, { ...eo, bevelEnabled: false }));
+  geo('extrude_default', new THREE.ExtrudeGeometry());
+  const star = new THREE.Shape();
+  for (let i = 0; i < 120; i++) {
+    const a = i / 120 * 2 * Math.PI, r = (i % 2) ? 1.0 : 2.0 + 0.25 * Math.sin(a * 7);
+    if (i === 0) star.moveTo(r * Math.cos(a), r * Math.sin(a)); else star.lineTo(r * Math.cos(a), r * Math.sin(a));
+  }
+  const sh = new THREE.Path();
+  sh.absarc(0.1, 0.05, 0.4, 0, 2 * Math.PI, false);
+  star.holes.push(sh);
+  geo('shape_star', new THREE.ShapeGeometry(star, 12));
+  geo('shape_multi', new THREE.ShapeGeometry([star, shape], 4));
+}
+geo('rounded_box', new RoundedBoxGeometry(2, 1.5, 1, 2, 0.25));
+geo('rounded_box_big_radius', new RoundedBoxGeometry(1, 3, 2, 3, 2));
 
 {
   const g = new THREE.BufferGeometry();
@@ -131,7 +178,7 @@ put('color_get_hex', [new THREE.Color(0x3a7fd5).getHex()]);
 
 const geoNoGroups = (name, g) => {
   for (const a of ['position', 'normal', 'uv']) put(`${name}.${a}`, g.attributes[a].array);
-  put(`${name}.index`, g.index.array);
+  put(`${name}.index`, g.index ? g.index.array : []);
   put(`${name}.groups`, []);
 };
 geoNoGroups('torus_knot', new THREE.TorusKnotGeometry(10, 3, 64, 8, 2, 3));

@@ -243,6 +243,7 @@ void                tri_buffer_geometry_add_group(TriBufferGeometry* g, int star
 void                tri_buffer_geometry_compute_vertex_normals(TriBufferGeometry* g);
 void                tri_buffer_geometry_apply_matrix4(TriBufferGeometry* g, const TriMatrix4* m);
 TriBufferGeometry*  tri_buffer_geometry_clone(const TriBufferGeometry* g);
+TriBufferGeometry*  tri_buffer_geometry_to_non_indexed(const TriBufferGeometry* g);  /* geometry.toNonIndexed(): a new geometry */
 /* BufferGeometryUtils.mergeGeometries(geometries, useGroups). All inputs need the same
    attributes and must all be indexed or all non-indexed. Returns NULL on mismatch. */
 TriBufferGeometry*  tri_merge_geometries(TriBufferGeometry* const* geometries, int count, bool useGroups);
@@ -277,6 +278,91 @@ TriBufferGeometry* tri_sphere_geometry_new(float radius, int widthSegments, int 
                                            float phiStart, float phiLength, float thetaStart, float thetaLength);
 TriBufferGeometry* tri_torus_knot_geometry_new(float radius, float tube, int tubularSegments, int radialSegments, int p, int q);
 TriBufferGeometry* tri_torus_geometry_new(float radius, float tube, int radialSegments, int tubularSegments, float arc);
+/* three.js defaults: (1, 1, 1, 32, 1, false, 0, 2 * PI) */
+TriBufferGeometry* tri_cylinder_geometry_new(float radiusTop, float radiusBottom, float height, int radialSegments,
+                                             int heightSegments, bool openEnded, float thetaStart, float thetaLength);
+/* (1, 1, 32, 1, false, 0, 2 * PI) */
+TriBufferGeometry* tri_cone_geometry_new(float radius, float height, int radialSegments, int heightSegments,
+                                         bool openEnded, float thetaStart, float thetaLength);
+/* (1, 32, 0, 2 * PI) */
+TriBufferGeometry* tri_circle_geometry_new(float radius, int segments, float thetaStart, float thetaLength);
+/* (0.5, 1, 32, 1, 0, 2 * PI) */
+TriBufferGeometry* tri_ring_geometry_new(float innerRadius, float outerRadius, int thetaSegments, int phiSegments,
+                                         float thetaStart, float thetaLength);
+/* new LatheGeometry(points, segments = 12, phiStart = 0, phiLength = 2 * PI); points NULL = three.js's default profile */
+TriBufferGeometry* tri_lathe_geometry_new(const TriVector2* points, int pointCount, int segments, float phiStart, float phiLength);
+/* (1, 1, 4, 8, 1) */
+TriBufferGeometry* tri_capsule_geometry_new(float radius, float height, int capSegments, int radialSegments, int heightSegments);
+/* RoundedBoxGeometry addon: (1, 1, 1, 2, 0.1). Non-indexed. */
+TriBufferGeometry* tri_rounded_box_geometry_new(float width, float height, float depth, int segments, float radius);
+
+/* Curves, Path and Shape (three.js extras/core). 2D only. Points are kept in double
+   precision internally, like JavaScript's Vector2.
+       const shape = new THREE.Shape();          TriShape* shape = tri_shape_new();
+       shape.moveTo(0, 0).lineTo(1, 0);          tri_path_move_to(shape, 0, 0); tri_path_line_to(shape, 1, 0);
+       shape.holes.push(hole);                   tri_shape_add_hole(shape, hole);   (shape takes ownership)
+   A Shape is a Path with holes; every tri_path_* function takes either. */
+typedef enum TriCurveType {
+    TRI_LINE_CURVE = 1, TRI_QUADRATIC_BEZIER_CURVE, TRI_CUBIC_BEZIER_CURVE, TRI_SPLINE_CURVE, TRI_ELLIPSE_CURVE,
+} TriCurveType;
+typedef struct TriCurve TriCurve;          /* opaque */
+typedef struct TriPath TriPath;            /* Path / Shape (opaque) */
+typedef TriPath TriShape;
+
+TriPath*  tri_path_new(void);
+TriPath*  tri_path_new_from_points(const TriVector2* points, int count);   /* new Path(points) */
+TriShape* tri_shape_new(void);
+TriShape* tri_shape_new_from_points(const TriVector2* points, int count);  /* new Shape(points) */
+void      tri_path_move_to(TriPath* path, double x, double y);
+void      tri_path_line_to(TriPath* path, double x, double y);
+void      tri_path_quadratic_curve_to(TriPath* path, double aCPx, double aCPy, double aX, double aY);
+void      tri_path_bezier_curve_to(TriPath* path, double aCP1x, double aCP1y, double aCP2x, double aCP2y, double aX, double aY);
+void      tri_path_spline_thru(TriPath* path, const TriVector2* points, int count);
+void      tri_path_arc(TriPath* path, double aX, double aY, double aRadius, double aStartAngle, double aEndAngle, bool aClockwise);
+void      tri_path_absarc(TriPath* path, double aX, double aY, double aRadius, double aStartAngle, double aEndAngle, bool aClockwise);
+void      tri_path_ellipse(TriPath* path, double aX, double aY, double xRadius, double yRadius,
+                           double aStartAngle, double aEndAngle, bool aClockwise, double aRotation);
+void      tri_path_absellipse(TriPath* path, double aX, double aY, double xRadius, double yRadius,
+                              double aStartAngle, double aEndAngle, bool aClockwise, double aRotation);
+void      tri_path_close_path(TriPath* path);                 /* CurvePath.closePath() */
+void      tri_path_set_auto_close(TriPath* path, bool autoClose);
+void      tri_shape_add_hole(TriShape* shape, TriPath* hole);  /* shape.holes.push(hole) */
+int       tri_path_curve_count(const TriPath* path);
+double    tri_path_get_length(TriPath* path);
+/* getPoints(divisions = 12) / getSpacedPoints(divisions = 40): returns the count and a
+   malloc'd array in *points (free it with free()). */
+int       tri_path_get_points(TriPath* path, int divisions, TriVector2** points);
+int       tri_path_get_spaced_points(TriPath* path, int divisions, TriVector2** points);
+TriVector2 tri_path_get_point(TriPath* path, double t);
+void      tri_path_dispose(TriPath* path);                    /* also frees a shape's holes */
+/* ShapeUtils */
+double    tri_shape_utils_area(const TriVector2* contour, int count);
+bool      tri_shape_utils_is_clock_wise(const TriVector2* points, int count);
+/* ShapeUtils.triangulateShape: returns the triangle count; *faces gets 3 indices per triangle (free()).
+   Like three.js, a duplicated end point of the contour or a hole is dropped first. */
+int       tri_shape_utils_triangulate_shape(const TriVector2* contour, int contourCount,
+                                            const TriVector2* const* holes, const int* holeCounts, int holeCount, int** faces);
+
+/* new ShapeGeometry(shape, curveSegments = 12). The _multi form takes an array of shapes
+   and adds one group per shape, like passing an array in three.js. */
+TriBufferGeometry* tri_shape_geometry_new(TriShape* shape, int curveSegments);
+TriBufferGeometry* tri_shape_geometry_new_multi(TriShape* const* shapes, int count, int curveSegments);
+
+/* ExtrudeGeometry options. Start from tri_extrude_geometry_options() (three.js defaults). */
+typedef struct TriExtrudeGeometryOptions {
+    int    curveSegments;   /* 12 */
+    int    steps;           /* 1 */
+    double depth;           /* 1 */
+    bool   bevelEnabled;    /* true */
+    double bevelThickness;  /* 0.2 */
+    double bevelSize;       /* NAN = bevelThickness - 0.1 */
+    double bevelOffset;     /* 0 */
+    int    bevelSegments;   /* 3 */
+} TriExtrudeGeometryOptions;   /* extrudePath and UVGenerator are not supported yet */
+TriExtrudeGeometryOptions tri_extrude_geometry_options(void);
+/* options NULL = defaults. Non-indexed, with groups 0 (caps) and 1 (sides) per shape. */
+TriBufferGeometry* tri_extrude_geometry_new(TriShape* shape, const TriExtrudeGeometryOptions* options);
+TriBufferGeometry* tri_extrude_geometry_new_multi(TriShape* const* shapes, int count, const TriExtrudeGeometryOptions* options);
 
 /* BufferGeometryLoader: loads three.js's BufferGeometry JSON format (as written by
    geometry.toJSON()). Returns NULL on failure. Paths are relative to the executable
