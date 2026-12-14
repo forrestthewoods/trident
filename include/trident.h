@@ -257,6 +257,18 @@ void                tri_buffer_geometry_compute_bounding_box(TriBufferGeometry* 
 /* Frees CPU data and GPU buffers (three.js: geometry.dispose()). */
 void                tri_buffer_geometry_dispose(TriBufferGeometry* g);
 
+/* Box3 (axis-aligned box). Empty boxes have min = +Infinity, max = -Infinity. */
+typedef struct TriBox3 { TriVector3 min, max; } TriBox3;
+TriBox3    tri_box3(void);                                       /* new Box3() (empty) */
+TriBox3    tri_box3_expand_by_point(TriBox3 box, TriVector3 point);
+TriBox3    tri_box3_union(TriBox3 a, TriBox3 b);
+TriBox3    tri_box3_apply_matrix4(TriBox3 box, const TriMatrix4* m);
+/* box.setFromObject(object): world-space bounds of every mesh under object (precise = false). */
+TriBox3    tri_box3_set_from_object(void* object);
+TriVector3 tri_box3_get_size(TriBox3 box);
+TriVector3 tri_box3_get_center(TriBox3 box);
+bool       tri_box3_is_empty(TriBox3 box);
+
 /* Built-in geometries. Same parameters, order and defaults as three.js. */
 TriBufferGeometry* tri_box_geometry_new(float width, float height, float depth,
                                         int widthSegments, int heightSegments, int depthSegments);
@@ -334,6 +346,7 @@ typedef struct TriTexture {
     TriTextureFilter   magFilter, minFilter;
     int                anisotropy;
     bool               generateMipmaps;
+    bool               mipmapsAutoUpdate; /* default true; render targets regenerate mipmaps after each render */
     bool               flipY;        /* applied when the image is first uploaded */
     bool               needsUpdate;  /* set after changing image.data */
     int                version;
@@ -355,6 +368,8 @@ TriTexture* tri_texture_loader_load(const char* path);
 TriTexture* tri_texture_loader_load_memory(const void* bytes, size_t size);
 /* RGBELoader / HDRLoader: Radiance .hdr files, as HALF_FLOAT RGBA. */
 TriTexture* tri_rgbe_loader_load(const char* path);
+/* UltraHDRLoader: JPEG with an HDR gain map (.hdr.jpg), as HALF_FLOAT RGBA with mipmaps. */
+TriTexture* tri_ultrahdr_loader_load(const char* path);
 void        tri_texture_dispose(TriTexture* texture);
 
 /* Render targets (three.js WebGLRenderTarget). */
@@ -368,6 +383,9 @@ typedef struct TriRenderTargetOptions {
     bool               depthTexture;         /* also expose depth as a texture */
     int                samples;              /* MSAA, default 0 */
     int                count;                /* color attachments, default 1 (max 4) */
+    bool               generateMipmaps;      /* default false */
+    int                mipmapCount;          /* levels to allocate (three.js: texture.mipmaps); 0 = 1, or a full chain with generateMipmaps */
+    TriColorSpace      colorSpace;           /* default NO_COLOR_SPACE (linear) */
 } TriRenderTargetOptions;
 
 typedef struct TriRenderTarget {
@@ -377,16 +395,24 @@ typedef struct TriRenderTarget {
     TriTexture* texture;          /* textures[0] */
     TriTexture* textures[4];
     TriTexture* depthTexture;     /* when options.depthTexture */
+    bool        isCube;           /* WebGLCubeRenderTarget: six faces, width == height */
+    int         mipmapCount;      /* allocated levels */
     /* scissor / viewport (three.js uses the whole target by default) */
     struct { int x, y, z, w; } viewport;
     /* internal */
     uint32_t    _colorImages[4], _colorViews[4], _resolveImages[4], _resolveViews[4];
     uint32_t    _depthImage, _depthView;
     int         _gpuWidth, _gpuHeight;
+    uint32_t*   _levelViews;      /* color attachment per (face, level), created on use */
+    uint32_t    _scratchImage, _scratchView; /* mipmap generation */
+    uint32_t*   _scratchLevelViews;
 } TriRenderTarget;
 
 TriRenderTarget* tri_render_target_new(int width, int height, const TriRenderTargetOptions* options);
 void             tri_render_target_set_size(TriRenderTarget* target, int width, int height);
+/* new THREE.WebGLCubeRenderTarget(size, options). Render a face with
+   tri_renderer_set_render_target_face or a TriCubeCamera; sample it as a samplerCube. */
+TriRenderTarget* tri_cube_render_target_new(int size, const TriRenderTargetOptions* options);
 void             tri_render_target_dispose(TriRenderTarget* target);
 
 /* ========================================================================== */
@@ -608,6 +634,7 @@ typedef enum TriObjectType {
     TRI_LINE_SEGMENTS,
     TRI_LINE,
     TRI_CAMERA_HELPER,
+    TRI_CUBE_CAMERA,
 } TriObjectType;
 
 typedef enum TriFogType { TRI_FOG_NONE = 0, TRI_FOG_LINEAR = 1, TRI_FOG_EXP2 = 2 } TriFogType;
@@ -761,6 +788,13 @@ typedef struct TriCameraHelper {
     TriCamera* camera;
 } TriCameraHelper;
 
+/* CubeCamera: six 90 degree cameras (children) that render a scene into a cube render target. */
+typedef struct TriCubeCamera {
+    TRI_OBJECT3D_FIELDS;
+    TriRenderTarget* renderTarget;
+    int              activeMipmapLevel;
+} TriCubeCamera;
+
 /* light.shadow (DirectionalLight and SpotLight). Set light->castShadow = true and
    renderer->shadowMap.enabled = true, like three.js. */
 typedef struct TriLightShadow {
@@ -794,6 +828,10 @@ TriInstancedMesh*      tri_instanced_mesh_new(TriBufferGeometry* geometry, void*
 TriLineSegments*       tri_line_segments_new(TriBufferGeometry* geometry, void* material);
 TriLine*               tri_line_new(TriBufferGeometry* geometry, void* material);
 TriCameraHelper*       tri_camera_helper_new(void* camera);
+TriCubeCamera*         tri_cube_camera_new(float near, float far, TriRenderTarget* renderTarget);
+struct TriRenderer;
+/* cubeCamera.update(renderer, scene): renders the six faces of renderTarget. */
+void                   tri_cube_camera_update(TriCubeCamera* cubeCamera, struct TriRenderer* renderer, void* scene);
 void                   tri_camera_helper_update(TriCameraHelper* helper);
 void                   tri_instanced_mesh_set_matrix_at(TriInstancedMesh* mesh, int index, const TriMatrix4* matrix);
 TriMatrix4             tri_instanced_mesh_get_matrix_at(const TriInstancedMesh* mesh, int index);
@@ -887,6 +925,10 @@ void  tri_renderer_render(TriRenderer* renderer, void* scene, void* camera);
 /* renderer.setRenderTarget(target): NULL renders to the screen. */
 void  tri_renderer_set_render_target(TriRenderer* renderer, TriRenderTarget* target);
 TriRenderTarget* tri_renderer_get_render_target(TriRenderer* renderer);
+/* renderer.setRenderTarget(target, activeCubeFace, activeMipmapLevel) */
+void  tri_renderer_set_render_target_face(TriRenderer* renderer, TriRenderTarget* target, int activeCubeFace, int activeMipmapLevel);
+int   tri_renderer_get_active_cube_face(TriRenderer* renderer);
+int   tri_renderer_get_active_mipmap_level(TriRenderer* renderer);
 void  tri_renderer_clear(TriRenderer* renderer);
 void  tri_renderer_clear_depth(TriRenderer* renderer);
 void  tri_renderer_clear_color(TriRenderer* renderer);
@@ -945,7 +987,7 @@ typedef void (*TriInputCallback)(const TriEvent* event, void* user);
 void tri_window_add_event_listener(TriInputCallback callback, void* user);
 
 /* ========================================================================== */
-/*  Addons: OrbitControls, Timer, ShadowMapViewer, Stats                                              */
+/*  Addons: OrbitControls, Timer, GLTFLoader, ShadowMapViewer, PMREMGenerator, Stats                                              */
 /* ========================================================================== */
 
 typedef struct TriOrbitControls {
@@ -983,6 +1025,23 @@ void     tri_timer_update(TriTimer* timer, double timestampMs);
 float    tri_timer_get_delta(const TriTimer* timer);   /* seconds */
 float    tri_timer_get_elapsed(const TriTimer* timer); /* seconds */
 
+/* GLTFLoader: .glb and .gltf (with external or embedded buffers and images), synchronous.
+   Meshes get MeshStandardMaterial (MeshBasicMaterial for KHR_materials_unlit) set up like
+   three.js's loader. Skins and animations are not loaded yet. */
+typedef struct TriGLTF {
+    TriGroup*  scene;        /* gltf.scene (the default scene) */
+    TriGroup** scenes;
+    int        sceneCount;
+    /* everything the loader created, freed by tri_gltf_dispose */
+    TriBufferGeometry** _geometries; int _geometryCount;
+    TriMaterial**       _materials;  int _materialCount;
+    TriTexture**        _textures;   int _textureCount;
+} TriGLTF;
+TriGLTF* tri_gltf_loader_load(const char* path);
+/* Removes the scenes from their parents and frees them with every geometry, material and
+   texture the loader made. */
+void     tri_gltf_dispose(TriGLTF* gltf);
+
 /* ShadowMapViewer (examples/jsm/utils/ShadowMapViewer.js): draws a light's shadow map as a
    HUD quad. position/size are in CSS pixels from the top-left corner. Call update() after
    changing them directly; the set functions update for you. The light name label is not drawn. */
@@ -999,6 +1058,15 @@ void tri_shadow_map_viewer_update(TriShadowMapViewer* viewer);
 void tri_shadow_map_viewer_update_for_window_resize(TriShadowMapViewer* viewer);
 void tri_shadow_map_viewer_render(TriShadowMapViewer* viewer, TriRenderer* renderer);
 void tri_shadow_map_viewer_dispose(TriShadowMapViewer* viewer);
+
+/* PMREMGenerator: prefilters an environment map for MeshStandardMaterial. The renderer does
+   this by itself for scene.environment and blurred backgrounds; use it directly to prefilter
+   ahead of time. The result is a cube render target whose mip levels hold increasing roughness. */
+typedef struct TriPMREMGenerator TriPMREMGenerator;
+TriPMREMGenerator* tri_pmrem_generator_new(TriRenderer* renderer);
+TriRenderTarget*   tri_pmrem_generator_from_equirectangular(TriPMREMGenerator* generator, TriTexture* equirectangular);
+TriRenderTarget*   tri_pmrem_generator_from_cubemap(TriPMREMGenerator* generator, TriTexture* cubemap);
+void               tri_pmrem_generator_dispose(TriPMREMGenerator* generator);
 
 /* Stats (stats.js): shows FPS in the page (web) or the window title (desktop). */
 typedef struct TriStats TriStats;

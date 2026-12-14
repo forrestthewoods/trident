@@ -264,6 +264,23 @@ int main(void) {
     tri_timer_update(&timer, 1000); timerOut[4] = tri_timer_get_delta(&timer); timerOut[5] = tri_timer_get_elapsed(&timer);
     out_floats("timer", timerOut, 6);
 
+    /* Box3.setFromObject over a rotated, scaled hierarchy, and applyMatrix4 */
+    TriGroup* bg = tri_group_new();
+    bg->position = tri_vec3(1, -2, 0.5f); bg->rotation = tri_euler(0.3f, 0.7f, -0.2f, TRI_EULER_XYZ); bg->scale = tri_vec3(2, 1, 0.5f);
+    TriMesh* bm1 = tri_mesh_new(tri_box_geometry_new(1, 2, 3, 1, 1, 1), NULL);
+    bm1->position = tri_vec3(0.5f, 0, -1); bm1->rotation = tri_euler(0, 0.4f, 0, TRI_EULER_XYZ);
+    TriMesh* bm2 = tri_mesh_new(tri_sphere_geometry_new(0.75f, 8, 6, 0, TRI_PI * 2, 0, TRI_PI), NULL);
+    bm2->position = tri_vec3(-2, 1, 0);
+    tri_object3d_add(bg, bm1); tri_object3d_add(bg, bm2);
+    TriBox3 bb = tri_box3_set_from_object(bg);
+    TriVector3 bsize = tri_box3_get_size(bb), bcenter = tri_box3_get_center(bb);
+    TriMatrix4 bmat = tri_mat4_make_rotation_y(0.9f); bmat.elements[12] = 3;
+    TriBox3 bb2 = tri_box3_apply_matrix4(bb, &bmat);
+    float box3Out[18] = { bb.min.x, bb.min.y, bb.min.z, bb.max.x, bb.max.y, bb.max.z, bsize.x, bsize.y, bsize.z,
+                          bcenter.x, bcenter.y, bcenter.z, bb2.min.x, bb2.min.y, bb2.min.z, bb2.max.x, bb2.max.y, bb2.max.z };
+    out_floats("box3_set_from_object", box3Out, 18);
+    tri_object3d_free(bg);
+
     printf("\n}\n");
 
     tri_object3d_free(ho);

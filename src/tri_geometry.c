@@ -636,3 +636,62 @@ TriBufferGeometry* tri_torus_knot_geometry_new(float radius, float tube, int tub
     }
     return tri__builder_finish(&b, g);
 }
+
+/* -------------------------------------------------------------------------- */
+/* Box3                                                                        */
+/* -------------------------------------------------------------------------- */
+
+TriBox3 tri_box3(void) {
+    TriBox3 b = { { INFINITY, INFINITY, INFINITY }, { -INFINITY, -INFINITY, -INFINITY } };
+    return b;
+}
+
+bool tri_box3_is_empty(TriBox3 b) { return b.max.x < b.min.x || b.max.y < b.min.y || b.max.z < b.min.z; }
+
+TriBox3 tri_box3_expand_by_point(TriBox3 b, TriVector3 p) {
+    b.min.x = fminf(b.min.x, p.x); b.min.y = fminf(b.min.y, p.y); b.min.z = fminf(b.min.z, p.z);
+    b.max.x = fmaxf(b.max.x, p.x); b.max.y = fmaxf(b.max.y, p.y); b.max.z = fmaxf(b.max.z, p.z);
+    return b;
+}
+
+TriBox3 tri_box3_union(TriBox3 a, TriBox3 b) {
+    a.min.x = fminf(a.min.x, b.min.x); a.min.y = fminf(a.min.y, b.min.y); a.min.z = fminf(a.min.z, b.min.z);
+    a.max.x = fmaxf(a.max.x, b.max.x); a.max.y = fmaxf(a.max.y, b.max.y); a.max.z = fmaxf(a.max.z, b.max.z);
+    return a;
+}
+
+TriBox3 tri_box3_apply_matrix4(TriBox3 b, const TriMatrix4* m) {
+    if (tri_box3_is_empty(b)) return b;
+    TriBox3 r = tri_box3();
+    for (int i = 0; i < 8; i++) {
+        TriVector3 p = tri_vec3(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z);
+        r = tri_box3_expand_by_point(r, tri_vec3_apply_matrix4(p, m));
+    }
+    return r;
+}
+
+static void tri__box3_expand_by_object(TriBox3* box, TriObject3D* o) {
+    if (tri__is_mesh(o) && ((TriMesh*)o)->geometry && o->objectType != TRI_INSTANCED_MESH) {
+        TriBox3 g;
+        tri_buffer_geometry_compute_bounding_box(((TriMesh*)o)->geometry, &g.min, &g.max);
+        *box = tri_box3_union(*box, tri_box3_apply_matrix4(g, &o->matrixWorld));
+    }
+    for (int i = 0; i < o->childrenCount; i++) tri__box3_expand_by_object(box, o->children[i]);
+}
+
+TriBox3 tri_box3_set_from_object(void* object) {
+    TriBox3 box = tri_box3();
+    TriObject3D* o = tri__as_object3d(object, "tri_box3_set_from_object");
+    if (!o) return box;
+    tri_object3d_update_matrix_world(o, false);
+    tri__box3_expand_by_object(&box, o);
+    return box;
+}
+
+TriVector3 tri_box3_get_size(TriBox3 b) {
+    return tri_box3_is_empty(b) ? tri_vec3(0, 0, 0) : tri_vec3_sub(b.max, b.min);
+}
+
+TriVector3 tri_box3_get_center(TriBox3 b) {
+    return tri_box3_is_empty(b) ? tri_vec3(0, 0, 0) : tri_vec3_multiply_scalar(tri_vec3_add(b.min, b.max), 0.5f);
+}

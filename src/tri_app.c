@@ -106,6 +106,10 @@ static void tri__app_init_cb(void) {
     sg_setup(&(sg_desc){
         .environment = sglue_environment(),
         .logger.func = slog_func,
+        /* cube render targets with mipmaps use one attachment view per face and level */
+        .image_pool_size = 1024,
+        .view_pool_size = 4096,
+        .pipeline_pool_size = 512,
     });
     stm_setup();
     tri__app.startTicks = stm_now();

@@ -32,7 +32,7 @@ cpSync(join(ROOT, 'assets'), WEB, { recursive: true }); // reference pages load 
 for (const f of readdirSync(join(ROOT, 'tests', 'web'))) cpSync(join(ROOT, 'tests', 'web', f), join(WEB, f));
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm',
-                '.png': 'image/png', '.jpg': 'image/jpeg', '.json': 'application/json', '.hdr': 'application/octet-stream' };
+                '.png': 'image/png', '.jpg': 'image/jpeg', '.json': 'application/json', '.hdr': 'application/octet-stream', '.glb': 'model/gltf-binary' };
 const server = createServer((req, res) => {
   const path = join(WEB, decodeURIComponent(new URL(req.url, 'http://x').pathname));
   if (!path.startsWith(WEB) || !existsSync(path)) { res.writeHead(404); res.end(); return; }

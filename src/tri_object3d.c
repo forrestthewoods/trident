@@ -180,6 +180,24 @@ void tri_camera_helper_update(TriCameraHelper* h) {
     tri_buffer_geometry_get_attribute(h->geometry, "position")->needsUpdate = true;
 }
 
+/* CubeCamera(near, far, renderTarget). The six cameras use fov -90 ("negative fov is not an
+   error" in three.js): it mirrors each face into the cube map convention. Their orientation is
+   three.js's WebGL coordinate system (updateCoordinateSystem), set up front. */
+TriCubeCamera* tri_cube_camera_new(float near, float far, TriRenderTarget* renderTarget) {
+    TriCubeCamera* cc = (TriCubeCamera*)tri__object_new(sizeof(TriCubeCamera), TRI_CUBE_CAMERA, "CubeCamera");
+    cc->renderTarget = renderTarget;
+    static const float ups[6][3] = { { 0, 1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 }, { 0, 1, 0 }, { 0, 1, 0 } };
+    static const float looks[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    for (int i = 0; i < 6; i++) {
+        TriPerspectiveCamera* c = tri_perspective_camera_new(-90, 1, near, far);
+        c->up = tri_vec3(ups[i][0], ups[i][1], ups[i][2]);
+        tri_object3d_look_at(c, looks[i][0], looks[i][1], looks[i][2]);
+        tri_object3d_add(cc, c);
+    }
+    tri_object3d_update_matrix_world(cc, false);
+    return cc;
+}
+
 TriCameraHelper* tri_camera_helper_new(void* camera) {
     TriObject3D* c = tri__as_object3d(camera, "tri_camera_helper_new");
     if (!c || !tri__is_camera(c)) {

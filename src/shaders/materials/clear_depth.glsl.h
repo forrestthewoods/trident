@@ -6,7 +6,7 @@
 static const char tri__clear_depth_glsl410_vs[] =
     "#version 410\n"
     "\n"
-    "uniform vec4 tri_vs_params[1];\n"
+    "uniform vec4 clear_depth_vs_params[1];\n"
     "layout(location = 0) in vec3 position;\n"
     "\n"
     "void tri_user_main()\n"
@@ -17,7 +17,7 @@ static const char tri__clear_depth_glsl410_vs[] =
     "void main()\n"
     "{\n"
     "    tri_user_main();\n"
-    "    gl_Position.y *= tri_vs_params[0].x;\n"
+    "    gl_Position.y *= clear_depth_vs_params[0].x;\n"
     "}\n"
     "\n";
 static const char tri__clear_depth_glsl410_fs[] =
@@ -33,7 +33,7 @@ static const char tri__clear_depth_glsl410_fs[] =
 static const char tri__clear_depth_glsl300es_vs[] =
     "#version 300 es\n"
     "\n"
-    "uniform vec4 tri_vs_params[1];\n"
+    "uniform vec4 clear_depth_vs_params[1];\n"
     "layout(location = 0) in vec3 position;\n"
     "\n"
     "void tri_user_main()\n"
@@ -44,7 +44,7 @@ static const char tri__clear_depth_glsl300es_vs[] =
     "void main()\n"
     "{\n"
     "    tri_user_main();\n"
-    "    gl_Position.y *= tri_vs_params[0].x;\n"
+    "    gl_Position.y *= clear_depth_vs_params[0].x;\n"
     "}\n"
     "\n";
 static const char tri__clear_depth_glsl300es_fs[] =
@@ -60,7 +60,7 @@ static const char tri__clear_depth_glsl300es_fs[] =
     "}\n"
     "\n";
 static const char tri__clear_depth_hlsl5_vs[] =
-    "cbuffer tri_vs_params : register(b0)\n"
+    "cbuffer clear_depth_vs_params : register(b0)\n"
     "{\n"
     "    float4 _33_tri_flip : packoffset(c0);\n"
     "};\n"
@@ -126,7 +126,7 @@ static const char tri__clear_depth_metal_macos_vs[] =
     "\n"
     "using namespace metal;\n"
     "\n"
-    "struct tri_vs_params\n"
+    "struct clear_depth_vs_params\n"
     "{\n"
     "    float4 tri_flip;\n"
     "};\n"
@@ -147,7 +147,7 @@ static const char tri__clear_depth_metal_macos_vs[] =
     "    gl_Position = float4(position.xy, 1.0, 1.0);\n"
     "}\n"
     "\n"
-    "vertex main0_out main0(main0_in in [[stage_in]], constant tri_vs_params& _33 [[buffer(0)]])\n"
+    "vertex main0_out main0(main0_in in [[stage_in]], constant clear_depth_vs_params& _33 [[buffer(0)]])\n"
     "{\n"
     "    main0_out out = {};\n"
     "    tri_user_main(out.gl_Position, in.position);\n"
@@ -188,7 +188,7 @@ static const TriShaderSource tri_shader_clear_depth = {
     { tri__clear_depth_glsl410_fs, tri__clear_depth_glsl300es_fs, tri__clear_depth_hlsl5_fs, tri__clear_depth_metal_macos_fs },
     1, tri__clear_depth_attributes,
     { 16, 0 },
-    { "tri_vs_params", "" },
+    { "clear_depth_vs_params", "" },
     2, tri__clear_depth_uniforms,
     0, tri__clear_depth_textures,
 };

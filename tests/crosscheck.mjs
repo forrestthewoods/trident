@@ -181,6 +181,18 @@ geoNoGroups('torus', new THREE.TorusGeometry(2, 0.5, 6, 10, 5.0));
   const t = [];
   for (const ts of [16.6667, 50, 1000]) { timer.update(ts); t.push(timer.getDelta(), timer.getElapsed()); }
   put('timer', t);
+  const bg = new THREE.Group();
+  bg.position.set(1, -2, 0.5); bg.rotation.set(0.3, 0.7, -0.2); bg.scale.set(2, 1, 0.5);
+  const bm1 = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 3));
+  bm1.position.set(0.5, 0, -1); bm1.rotation.set(0, 0.4, 0);
+  const bm2 = new THREE.Mesh(new THREE.SphereGeometry(0.75, 8, 6));
+  bm2.position.set(-2, 1, 0);
+  bg.add(bm1, bm2);
+  const bb = new THREE.Box3().setFromObject(bg);
+  const bs = bb.getSize(new THREE.Vector3()), bc = bb.getCenter(new THREE.Vector3());
+  const bmat = new THREE.Matrix4().makeRotationY(0.9); bmat.elements[12] = 3;
+  const bb2 = bb.clone().applyMatrix4(bmat);
+  put('box3_set_from_object', [...bb.min.toArray(), ...bb.max.toArray(), ...bs.toArray(), ...bc.toArray(), ...bb2.min.toArray(), ...bb2.max.toArray()]);
 }
 
 // ---- compare ----

@@ -6,7 +6,7 @@
 static const char tri__shadow_map_viewer_glsl410_vs[] =
     "#version 410\n"
     "\n"
-    "uniform vec4 tri_vs_params[9];\n"
+    "uniform vec4 shadow_map_viewer_vs_params[9];\n"
     "layout(location = 0) out vec2 vUv;\n"
     "layout(location = 1) in vec2 uv;\n"
     "layout(location = 0) in vec3 position;\n"
@@ -14,34 +14,34 @@ static const char tri__shadow_map_viewer_glsl410_vs[] =
     "void tri_user_main()\n"
     "{\n"
     "    vUv = uv;\n"
-    "    gl_Position = (mat4(tri_vs_params[0], tri_vs_params[1], tri_vs_params[2], tri_vs_params[3]) * mat4(tri_vs_params[4], tri_vs_params[5], tri_vs_params[6], tri_vs_params[7])) * vec4(position, 1.0);\n"
+    "    gl_Position = (mat4(shadow_map_viewer_vs_params[0], shadow_map_viewer_vs_params[1], shadow_map_viewer_vs_params[2], shadow_map_viewer_vs_params[3]) * mat4(shadow_map_viewer_vs_params[4], shadow_map_viewer_vs_params[5], shadow_map_viewer_vs_params[6], shadow_map_viewer_vs_params[7])) * vec4(position, 1.0);\n"
     "}\n"
     "\n"
     "void main()\n"
     "{\n"
     "    tri_user_main();\n"
-    "    gl_Position.y *= tri_vs_params[8].x;\n"
+    "    gl_Position.y *= shadow_map_viewer_vs_params[8].x;\n"
     "}\n"
     "\n";
 static const char tri__shadow_map_viewer_glsl410_fs[] =
     "#version 410\n"
     "\n"
-    "uniform vec4 tri_fs_params[2];\n"
-    "uniform sampler2D tDiffuse_tex_tDiffuse_smp;\n"
+    "uniform vec4 shadow_map_viewer_fs_params[2];\n"
+    "uniform sampler2D shadow_map_viewer_tDiffuse_tex_shadow_map_viewer_tDiffuse_smp;\n"
     "\n"
     "layout(location = 0) in vec2 vUv;\n"
     "layout(location = 0) out vec4 tri_FragColor;\n"
     "\n"
     "void main()\n"
     "{\n"
-    "    float _32 = 1.0 - texture(tDiffuse_tex_tDiffuse_smp, vUv).x;\n"
-    "    tri_FragColor = vec4(_32, _32, _32, tri_fs_params[0].x);\n"
+    "    float _32 = 1.0 - texture(shadow_map_viewer_tDiffuse_tex_shadow_map_viewer_tDiffuse_smp, vUv).x;\n"
+    "    tri_FragColor = vec4(_32, _32, _32, shadow_map_viewer_fs_params[0].x);\n"
     "}\n"
     "\n";
 static const char tri__shadow_map_viewer_glsl300es_vs[] =
     "#version 300 es\n"
     "\n"
-    "uniform vec4 tri_vs_params[9];\n"
+    "uniform vec4 shadow_map_viewer_vs_params[9];\n"
     "out vec2 vUv;\n"
     "layout(location = 1) in vec2 uv;\n"
     "layout(location = 0) in vec3 position;\n"
@@ -49,13 +49,13 @@ static const char tri__shadow_map_viewer_glsl300es_vs[] =
     "void tri_user_main()\n"
     "{\n"
     "    vUv = uv;\n"
-    "    gl_Position = (mat4(tri_vs_params[0], tri_vs_params[1], tri_vs_params[2], tri_vs_params[3]) * mat4(tri_vs_params[4], tri_vs_params[5], tri_vs_params[6], tri_vs_params[7])) * vec4(position, 1.0);\n"
+    "    gl_Position = (mat4(shadow_map_viewer_vs_params[0], shadow_map_viewer_vs_params[1], shadow_map_viewer_vs_params[2], shadow_map_viewer_vs_params[3]) * mat4(shadow_map_viewer_vs_params[4], shadow_map_viewer_vs_params[5], shadow_map_viewer_vs_params[6], shadow_map_viewer_vs_params[7])) * vec4(position, 1.0);\n"
     "}\n"
     "\n"
     "void main()\n"
     "{\n"
     "    tri_user_main();\n"
-    "    gl_Position.y *= tri_vs_params[8].x;\n"
+    "    gl_Position.y *= shadow_map_viewer_vs_params[8].x;\n"
     "}\n"
     "\n";
 static const char tri__shadow_map_viewer_glsl300es_fs[] =
@@ -63,20 +63,20 @@ static const char tri__shadow_map_viewer_glsl300es_fs[] =
     "precision mediump float;\n"
     "precision highp int;\n"
     "\n"
-    "uniform highp vec4 tri_fs_params[2];\n"
-    "uniform highp sampler2D tDiffuse_tex_tDiffuse_smp;\n"
+    "uniform highp vec4 shadow_map_viewer_fs_params[2];\n"
+    "uniform highp sampler2D shadow_map_viewer_tDiffuse_tex_shadow_map_viewer_tDiffuse_smp;\n"
     "\n"
     "in highp vec2 vUv;\n"
     "layout(location = 0) out highp vec4 tri_FragColor;\n"
     "\n"
     "void main()\n"
     "{\n"
-    "    highp float _32 = 1.0 - texture(tDiffuse_tex_tDiffuse_smp, vUv).x;\n"
-    "    tri_FragColor = vec4(_32, _32, _32, tri_fs_params[0].x);\n"
+    "    highp float _32 = 1.0 - texture(shadow_map_viewer_tDiffuse_tex_shadow_map_viewer_tDiffuse_smp, vUv).x;\n"
+    "    tri_FragColor = vec4(_32, _32, _32, shadow_map_viewer_fs_params[0].x);\n"
     "}\n"
     "\n";
 static const char tri__shadow_map_viewer_hlsl5_vs[] =
-    "cbuffer tri_vs_params : register(b0)\n"
+    "cbuffer shadow_map_viewer_vs_params : register(b0)\n"
     "{\n"
     "    row_major float4x4 _27_projectionMatrix : packoffset(c0);\n"
     "    row_major float4x4 _27_modelViewMatrix : packoffset(c4);\n"
@@ -124,14 +124,14 @@ static const char tri__shadow_map_viewer_hlsl5_vs[] =
     "    return stage_output;\n"
     "}\n";
 static const char tri__shadow_map_viewer_hlsl5_fs[] =
-    "cbuffer tri_fs_params : register(b1)\n"
+    "cbuffer shadow_map_viewer_fs_params : register(b1)\n"
     "{\n"
     "    float _37_opacity : packoffset(c0);\n"
     "    float4 _37_tri_flip : packoffset(c1);\n"
     "};\n"
     "\n"
-    "Texture2D<float4> tDiffuse_tex : register(t0);\n"
-    "SamplerState tDiffuse_smp : register(s0);\n"
+    "Texture2D<float4> shadow_map_viewer_tDiffuse_tex : register(t0);\n"
+    "SamplerState shadow_map_viewer_tDiffuse_smp : register(s0);\n"
     "\n"
     "static float2 vUv;\n"
     "static float4 tri_FragColor;\n"
@@ -148,7 +148,7 @@ static const char tri__shadow_map_viewer_hlsl5_fs[] =
     "\n"
     "void frag_main()\n"
     "{\n"
-    "    float _32 = 1.0f - tDiffuse_tex.Sample(tDiffuse_smp, vUv).x;\n"
+    "    float _32 = 1.0f - shadow_map_viewer_tDiffuse_tex.Sample(shadow_map_viewer_tDiffuse_smp, vUv).x;\n"
     "    tri_FragColor = float4(_32, _32, _32, _37_opacity);\n"
     "}\n"
     "\n"
@@ -168,7 +168,7 @@ static const char tri__shadow_map_viewer_metal_macos_vs[] =
     "\n"
     "using namespace metal;\n"
     "\n"
-    "struct tri_vs_params\n"
+    "struct shadow_map_viewer_vs_params\n"
     "{\n"
     "    float4x4 projectionMatrix;\n"
     "    float4x4 modelViewMatrix;\n"
@@ -188,13 +188,13 @@ static const char tri__shadow_map_viewer_metal_macos_vs[] =
     "};\n"
     "\n"
     "static inline __attribute__((always_inline))\n"
-    "void tri_user_main(thread float2& vUv, thread float2& uv, thread float4& gl_Position, constant tri_vs_params& _27, thread float3& position)\n"
+    "void tri_user_main(thread float2& vUv, thread float2& uv, thread float4& gl_Position, constant shadow_map_viewer_vs_params& _27, thread float3& position)\n"
     "{\n"
     "    vUv = uv;\n"
     "    gl_Position = (_27.projectionMatrix * _27.modelViewMatrix) * float4(position, 1.0);\n"
     "}\n"
     "\n"
-    "vertex main0_out main0(main0_in in [[stage_in]], constant tri_vs_params& _27 [[buffer(0)]])\n"
+    "vertex main0_out main0(main0_in in [[stage_in]], constant shadow_map_viewer_vs_params& _27 [[buffer(0)]])\n"
     "{\n"
     "    main0_out out = {};\n"
     "    tri_user_main(out.vUv, in.uv, out.gl_Position, _27, in.position);\n"
@@ -208,7 +208,7 @@ static const char tri__shadow_map_viewer_metal_macos_fs[] =
     "\n"
     "using namespace metal;\n"
     "\n"
-    "struct tri_fs_params\n"
+    "struct shadow_map_viewer_fs_params\n"
     "{\n"
     "    float opacity;\n"
     "    float4 tri_flip;\n"
@@ -224,10 +224,10 @@ static const char tri__shadow_map_viewer_metal_macos_fs[] =
     "    float2 vUv [[user(locn0)]];\n"
     "};\n"
     "\n"
-    "fragment main0_out main0(main0_in in [[stage_in]], constant tri_fs_params& _37 [[buffer(1)]], texture2d<float> tDiffuse_tex [[texture(0)]], sampler tDiffuse_smp [[sampler(0)]])\n"
+    "fragment main0_out main0(main0_in in [[stage_in]], constant shadow_map_viewer_fs_params& _37 [[buffer(1)]], texture2d<float> shadow_map_viewer_tDiffuse_tex [[texture(0)]], sampler shadow_map_viewer_tDiffuse_smp [[sampler(0)]])\n"
     "{\n"
     "    main0_out out = {};\n"
-    "    float _32 = 1.0 - tDiffuse_tex.sample(tDiffuse_smp, in.vUv).x;\n"
+    "    float _32 = 1.0 - shadow_map_viewer_tDiffuse_tex.sample(shadow_map_viewer_tDiffuse_smp, in.vUv).x;\n"
     "    out.tri_FragColor = float4(_32, _32, _32, _37.opacity);\n"
     "    return out;\n"
     "}\n"
@@ -244,7 +244,7 @@ static const TriShaderUniformInfo tri__shadow_map_viewer_uniforms[] = {
     { "tri_flip", 4, 1, 16, 1, 7, 1 },
     { 0 } };
 static const TriShaderTextureInfo tri__shadow_map_viewer_textures[] = {
-    { "tDiffuse", 1, 0, 0, "tDiffuse_tex_tDiffuse_smp", 1 },
+    { "tDiffuse", 1, 0, 0, "shadow_map_viewer_tDiffuse_tex_shadow_map_viewer_tDiffuse_smp", 1 },
     { 0 } };
 static const TriShaderSource tri_shader_shadow_map_viewer = {
     "shadow_map_viewer",
@@ -252,7 +252,7 @@ static const TriShaderSource tri_shader_shadow_map_viewer = {
     { tri__shadow_map_viewer_glsl410_fs, tri__shadow_map_viewer_glsl300es_fs, tri__shadow_map_viewer_hlsl5_fs, tri__shadow_map_viewer_metal_macos_fs },
     2, tri__shadow_map_viewer_attributes,
     { 144, 32 },
-    { "tri_vs_params", "tri_fs_params" },
+    { "shadow_map_viewer_vs_params", "shadow_map_viewer_fs_params" },
     5, tri__shadow_map_viewer_uniforms,
     1, tri__shadow_map_viewer_textures,
 };

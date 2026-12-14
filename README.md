@@ -46,15 +46,15 @@ Working and tested against three.js:
 - **Geometry**: BufferAttribute, InstancedBufferAttribute, BufferGeometry (custom attributes, index, groups, drawRange, computeVertexNormals, applyMatrix4, translate/rotate/scale/center, clone), Box/Plane/Sphere/Torus/TorusKnot geometry, `BufferGeometryUtils.mergeGeometries`, BufferGeometryLoader (three.js JSON).
 - **Materials**: MeshBasic, MeshLambert, MeshPhong, MeshNormal, LineBasic, and ShaderMaterial (three.js GLSL compiled ahead of time, see below), with side, transparent, opacity, blending, depthTest/Write, vertexColors, flatShading.
 - **Renderer**: `render(scene, camera)`, animation loop, clear color, scene background, opaque/transparent sorting, antialias, instanced drawing, shadow maps (Basic and PCF) for directional and spot lights, `autoClear` / `clear` / `clearDepth` for overlays, one precompiled program per material type and vertex layout (no runtime shader compilation).
+- **Environment**: `scene.environment` / `scene.background` from an equirect texture, PMREMGenerator (r187 GGX VNDF + integration levels), CubeCamera, cube render targets with generated mipmaps, background blurriness/intensity.
+- **Loaders**: GLTFLoader (cgltf: meshes, PBR materials, textures and samplers, node hierarchy), UltraHDRLoader (gain-map JPEG HDR), Box3.
 - **Addons**: OrbitControls (mouse, wheel, touch, damping, autoRotate), Timer, ShadowMapViewer (without the name label), Stats.
 - **Input**: pointer, wheel and key events in CSS pixels via `tri_window_add_event_listener`.
 
-Written, and switched on as the demos that need them land (not yet covered by a pixel test):
-MeshStandardMaterial (r187 PBR with the DFG LUT), textures and TextureLoader / RGBELoader (stb_image),
-render targets, fog, tone mapping.
+MeshStandardMaterial (r187 PBR with the DFG LUT), textures, render targets and ACES tone mapping are
+covered by the loader_gltf pixel test. Written but not yet pixel-tested: TextureLoader / RGBELoader, fog.
 
-Next: environment maps (PMREM), glTF, skinning and animation, post-processing, GPGPU, and the
-remaining milestone demos (glTF helmet, skinning blending, bloom, GPGPU birds).
+Next: skinning and animation, post-processing, GPGPU (milestone demos 4 to 6), then the phased roadmap.
 
 ### Examples
 
@@ -64,6 +64,7 @@ remaining milestone demos (glTF helmet, skinning blending, bloom, GPGPU birds).
 | [materials](examples/materials/main.c) | (trident test scene) | every material type and light |
 | [instancing_performance](examples/instancing_performance/main.c) | [webgl_instancing_performance](https://threejs.org/examples/#webgl_instancing_performance) | keys 1/2/3 switch method, +/- change the count (the original uses lil-gui) |
 | [shadowmap_viewer](examples/shadowmap_viewer/main.c) | [webgl_shadowmap_viewer](https://threejs.org/examples/#webgl_shadowmap_viewer) | light name labels are not drawn |
+| [loader_gltf](examples/loader_gltf/main.c) | [webgl_loader_gltf](https://threejs.org/examples/#webgl_loader_gltf) | `[` / `]` change backgroundBlurriness (the original uses lil-gui); loads synchronously |
 
 Assets live in `assets/` at the same paths as in three.js's `examples/` folder, and each example
 lists the ones it needs in `examples/<name>/assets.txt` (embedded in web builds, copied next to
@@ -134,6 +135,11 @@ The generated headers are committed, so you only need it after editing a shader.
 | `new THREE.ShaderMaterial({ uniforms, vertexShader, fragmentShader })` | put the two shaders in a `.glsl` file, run `tools/compile_shader_material.py` on it, then `tri_shader_material_new(&tri_shader_<name>)` |
 | `material.uniforms.time.value = t` | `tri_shader_material_set_float(material, "time", t)` (also `_vec2/3/4`, `_color`, `_mat3/4`, `_texture`) |
 | `new THREE.Timer()`; `timer.update()` | `timer = tri_timer()`; `tri_timer_update(&timer, time)` with the animation loop's time |
+| `new UltraHDRLoader().load(url, cb)` | `t = tri_ultrahdr_loader_load(path)` (synchronous) |
+| `scene.environment = texture` (equirect) | `scene->environment = t` (texture `mapping = TRI_EQUIRECTANGULAR_REFLECTION_MAPPING`); PMREM is built on first render |
+| `new GLTFLoader().load(url, gltf => scene.add(gltf.scene))` | `TriGLTF* gltf = tri_gltf_loader_load(path); tri_object3d_add(scene, gltf->scene);` |
+| `new THREE.Box3().setFromObject(o)` | `TriBox3 b = tri_box3_set_from_object(o)` (value type, like the math types) |
+| `new THREE.CubeCamera(near, far, rt)`; `cubeCamera.update(renderer, scene)` | `tri_cube_camera_new(near, far, rt)`; `tri_cube_camera_update(cam, renderer, scene)` |
 
 ShaderMaterial shaders stay in three.js's WebGL dialect: loose `uniform`s, `sampler2D`,
 `varying`, `texture2D`, `gl_FragColor`, and the built-ins three.js declares for you

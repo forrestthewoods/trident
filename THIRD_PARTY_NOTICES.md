@@ -9,12 +9,22 @@ https://github.com/floooh/sokol, zlib/libpng license. The full text is in [third
 https://github.com/nothings/stb, by Sean Barrett. Public domain (Unlicense) or MIT, at your choice;
 the license text is at the end of [third_party/stb/stb_image.h](third_party/stb/stb_image.h).
 
+## cgltf (vendored in third_party/cgltf)
+
+https://github.com/jkuhlmann/cgltf v1.15, by Johannes Kuhlmann. MIT license; the text is at the end of
+[third_party/cgltf/cgltf.h](third_party/cgltf/cgltf.h).
+
 ## Example assets (assets/)
 
 Copied from three.js's `examples/` folder (r187), at the same paths, and covered by the three.js
 license below unless noted otherwise:
 
 - `models/json/suzanne_buffergeometry.json`: Suzanne, the Blender monkey, as exported in the three.js repository.
+- `textures/equirectangular/royal_esplanade_2k.hdr.jpg`: Royal Esplanade HDRI from Poly Haven (CC0), as the UltraHDR JPEG in three.js.
+- `models/gltf/DamagedHelmet/`: "Battle Damaged Sci-fi Helmet - PBR" by theblueturtle_, from the
+  Khronos glTF-Sample-Assets repository. Its LICENSE lists CC-BY 4.0 and CC-BY-NC 4.0
+  (https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/DamagedHelmet). Fine for
+  examples and tests; check before shipping it in a commercial product.
 
 ## three.js
 
@@ -22,7 +32,10 @@ https://github.com/mrdoob/three.js. trident mirrors the three.js API, and adapts
 implementation: the math library (src/tri_math.c), the geometry generators (src/tri_geometry.c),
 and lighting / color-space shader functions from ShaderChunk (src/shaders/tri_shaders.glsl), the
 DFG lookup table (src/tri_dfg_lut.h), OrbitControls (src/tri_controls.c), CameraHelper
-(src/tri_object3d.c) and ShadowMapViewer (src/tri_shadow_map_viewer.c, src/shaders/materials/).
+(src/tri_object3d.c), ShadowMapViewer (src/tri_shadow_map_viewer.c, src/shaders/materials/),
+PMREMGenerator and CubeCamera (src/tri_environment.c, src/shaders/materials/environment.glsl,
+src/shaders/chunks/), UltraHDRLoader (src/tri_loader_ultrahdr.c) and GLTFLoader's scene
+construction (src/tri_loader_gltf.c).
 
 ```
 The MIT License

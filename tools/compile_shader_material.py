@@ -46,6 +46,7 @@ BUILTIN_UNIFORMS = {
     "viewMatrix": ("mat4", 4),
     "normalMatrix": ("mat3", 5),
     "cameraPosition": ("vec3", 6),
+    "tri_output": ("vec4", 8),     # tone mapping, exposure, sRGB output (see chunks/tonemapping_pars_fragment.glsl)
 }
 BUILTIN_TRI_FLIP = 7       # vec4 (clip y scale, gl_FragCoord.y scale, gl_FragCoord.y offset, 0)
 BUILTIN_ATTRIBUTES = {"position": "vec3", "normal": "vec3", "uv": "vec2"}
@@ -135,6 +136,43 @@ class Program:
         self.block_size = [0, 0]
 
 
+CHUNK_DIR = os.path.join(ROOT, "src", "shaders", "chunks")
+# three.js adds these to every ShaderMaterial fragment shader; we add them when used
+AUTO_PARS = [("toneMapping", "tonemapping_pars_fragment"), ("linearToOutputTexel", "colorspace_pars_fragment"),
+             ("sRGBTransferOETF", "colorspace_pars_fragment")]
+
+
+def expand_includes(src, base_dir, seen=None):
+    """#include <chunk> (src/shaders/chunks/chunk.glsl) and #include "file" (relative)."""
+    seen = set() if seen is None else seen
+
+    def repl(m):
+        name = m.group(1) or m.group(2)
+        path = os.path.join(CHUNK_DIR, name + ".glsl") if m.group(1) else os.path.join(base_dir, name)
+        if not os.path.exists(path):
+            fail(f"#include: {path} not found (three.js chunks are ported on demand into src/shaders/chunks)")
+        if path in seen:
+            return ""
+        seen.add(path)
+        with open(path) as f:
+            return expand_includes(f.read(), os.path.dirname(path), seen)[0]
+    out = re.sub(r'^[ \t]*#\s*include\s+(?:<(\w+)>|"([^"]+)")[^\n]*$', repl, src, flags=re.M)
+    return out, seen
+
+
+def add_auto_pars(src, seen):
+    pre = []
+    for fn, chunk in AUTO_PARS:
+        path = os.path.join(CHUNK_DIR, chunk + ".glsl")
+        if path not in seen and re.search(r"\b" + fn + r"\s*\(", src):
+            seen.add(path)
+            with open(path) as f:
+                pre.append(f.read())
+    if pre and not os.path.join(CHUNK_DIR, "common.glsl") in seen:
+        pass
+    return "\n".join(pre) + "\n" + src if pre else src
+
+
 def split_programs(text, path):
     programs = {}
     order = []
@@ -165,10 +203,14 @@ def split_programs(text, path):
             cur[2].append(line)
     if cur:
         fail(f"{path}: missing @end at end of file")
+    base = os.path.dirname(os.path.abspath(path))
     for name in order:
         p = programs[name]
         if p.vs is None or p.fs is None:
             fail(f"{path}: program '{name}' needs both @vertex and @fragment")
+        p.vs, _ = expand_includes(p.vs, base)
+        p.fs, seen = expand_includes(p.fs, base)
+        p.fs = add_auto_pars(p.fs, seen)
     return [programs[n] for n in order]
 
 
@@ -207,9 +249,11 @@ def translate_stage(prog, stage, src, varyings, tex_slot):
                 slot = tex_slot[0]
                 tex_slot[0] += 1
                 prog.textures.append({"name": name, "stage": stage, "cube": TEXTURE_TYPES[typ][1], "slot": slot})
-                decls.append(f"layout(binding={slot}) uniform {TEXTURE_TYPES[typ][0]} {name}_tex;")
-                decls.append(f"layout(binding={slot}) uniform sampler {name}_smp;")
-                decls.append(f"#define {name} {typ}({name}_tex, {name}_smp)")
+                # names are unique per program: sokol-shdc compiles all programs of a file together
+                tex, smp = f"{prog.name}_{name}_tex", f"{prog.name}_{name}_smp"
+                decls.append(f"layout(binding={slot}) uniform {TEXTURE_TYPES[typ][0]} {tex};")
+                decls.append(f"layout(binding={slot}) uniform sampler {smp};")
+                decls.append(f"#define {name} {typ}({tex}, {smp})")
             elif typ in UNIFORM_TYPES:
                 if count > 1 and typ not in ("vec4", "mat4"):
                     fail(f"program '{prog.name}': uniform arrays must be vec4 or mat4 ({typ} {name}[{count}])")
@@ -282,7 +326,8 @@ def translate_stage(prog, stage, src, varyings, tex_slot):
                 "    tri_user_main();\n}\n")
 
     size = std140_layout(members)
-    block_name = "tri_vs_params" if stage == 0 else "tri_fs_params"
+    # block names must be unique per layout within one sokol-shdc run
+    block_name = f"{prog.name}_vs_params" if stage == 0 else f"{prog.name}_fs_params"
     block = []
     if members:
         block.append(f"layout(binding={stage}) uniform {block_name} {{")

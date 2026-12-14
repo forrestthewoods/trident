@@ -634,7 +634,8 @@ void main() {
         vec3 reflectVec = reflect(-viewDir, normal);
         reflectVec = normalize(mix(reflectVec, normal, pow2(pow2(roughness))));
         reflectVec = normalize((viewMatrixInverse * vec4(reflectVec, 0.0)).xyz);
-        radiance = textureLod(samplerCube(envMap, envMapSampler), reflectVec, roughness * maxMip).rgb * pbr.w;
+        float rMip = clamp(roughness, 0.0, 1.0);
+        radiance = textureLod(samplerCube(envMap, envMapSampler), reflectVec, maxMip * rMip * (2.0 - rMip)).rgb * pbr.w; // roughnessToMip
     }
 
     // RE_IndirectDiffuse_Physical (ambient + hemisphere)

@@ -88,6 +88,7 @@ TriTexture* tri__texture_new(void) {
     t->minFilter = TRI_LINEAR_MIPMAP_LINEAR_FILTER;
     t->anisotropy = 1;
     t->generateMipmaps = true;
+    t->mipmapsAutoUpdate = true;
     t->flipY = true;
     t->version = 1;
     return t;
@@ -174,6 +175,7 @@ void tri_texture_dispose(TriTexture* t) {
         TRI_LOG_ERROR("tri_texture_dispose: dispose the render target instead");
         return;
     }
+    tri__environment_release(t);
     tri__renderer_release_texture(t);
     tri__free(t->image.data);
     t->_magic = 0;
@@ -183,6 +185,24 @@ void tri_texture_dispose(TriTexture* t) {
 /* -------------------------------------------------------------------------- */
 /* Render targets                                                              */
 /* -------------------------------------------------------------------------- */
+
+static int tri__target_mip_count(const TriRenderTarget* rt) {
+    if (rt->options.mipmapCount > 0) return rt->options.mipmapCount;
+    if (!rt->options.generateMipmaps) return 1;
+    int size = rt->width > rt->height ? rt->width : rt->height, n = 1;
+    while (size > 1) { size >>= 1; n++; }
+    return n;
+}
+
+TriRenderTarget* tri_cube_render_target_new(int size, const TriRenderTargetOptions* options) {
+    TriRenderTargetOptions o = { 0 };
+    if (options) o = *options;
+    o.count = 1;
+    TriRenderTarget* rt = tri_render_target_new(size, size, &o);
+    rt->isCube = true;
+    rt->texture->mapping = TRI_CUBE_REFLECTION_MAPPING;
+    return rt;
+}
 
 TriRenderTarget* tri_render_target_new(int width, int height, const TriRenderTargetOptions* options) {
     TriRenderTarget* rt = (TriRenderTarget*)tri__alloc(sizeof(TriRenderTarget));
@@ -209,7 +229,8 @@ TriRenderTarget* tri_render_target_new(int width, int height, const TriRenderTar
         t->magFilter = o.magFilter;
         t->wrapS = o.wrapS;
         t->wrapT = o.wrapT;
-        t->generateMipmaps = false;
+        t->generateMipmaps = o.generateMipmaps;
+        t->colorSpace = o.colorSpace;
         t->flipY = false;
         t->image.width = rt->width;
         t->image.height = rt->height;
@@ -235,6 +256,7 @@ TriRenderTarget* tri_render_target_new(int width, int height, const TriRenderTar
     rt->viewport.y = 0;
     rt->viewport.z = rt->width;
     rt->viewport.w = rt->height;
+    rt->mipmapCount = tri__target_mip_count(rt);
     return rt;
 }
 
@@ -253,6 +275,7 @@ void tri_render_target_set_size(TriRenderTarget* rt, int width, int height) {
     rt->viewport.y = 0;
     rt->viewport.z = width;
     rt->viewport.w = height;
+    rt->mipmapCount = tri__target_mip_count(rt);
     /* GPU images are re-created by the renderer when it sees the new size */
 }
 

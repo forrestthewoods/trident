@@ -18,6 +18,7 @@
 
 #define TRI_LOG_ERROR(...) (fprintf(stderr, "[trident] error: " __VA_ARGS__), fputc('\n', stderr))
 #define TRI_LOG_WARN(...)  (fprintf(stderr, "[trident] warning: " __VA_ARGS__), fputc('\n', stderr))
+#define TRI_LOG_WARN_ONCE(...) do { static int tri__warned_; if (!tri__warned_) { tri__warned_ = 1; TRI_LOG_WARN(__VA_ARGS__); } } while (0)
 
 void*    tri__alloc(size_t size); /* zeroed; aborts on failure */
 void     tri__free(void* ptr);
@@ -35,6 +36,10 @@ void         tri__sync_rotation(TriObject3D* object);
 void tri__renderer_release_attribute(TriBufferAttribute* attr);
 void tri__renderer_release_texture(TriTexture* texture);
 void tri__renderer_release_render_target(TriRenderTarget* target);
+/* Environment caches (tri_environment.c): cube / PMREM render targets made from a texture. */
+void tri__environment_release(TriTexture* texture);
+TriRenderTarget* tri__environment_cube(TriRenderer* renderer, TriTexture* texture);
+TriRenderTarget* tri__environment_pmrem(TriRenderer* renderer, TriTexture* texture);
 
 /* Textures (tri_texture.c) */
 TriTexture* tri__texture_new(void);

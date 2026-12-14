@@ -3,3 +3,4 @@
 void tri__renderer_release_attribute(TriBufferAttribute* attr) { if (attr) attr->_gpuBuffer = 0; }
 void tri__renderer_release_texture(TriTexture* t) { if (t) t->_gpuImage = t->_gpuView = 0; }
 void tri__renderer_release_render_target(TriRenderTarget* rt) { (void)rt; }
+void tri__environment_release(TriTexture* t) { (void)t; }
