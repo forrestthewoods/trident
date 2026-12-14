@@ -27,9 +27,12 @@ if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 
 // stage the three.js reference pages next to the wasm builds
 cpSync(join(ROOT, 'tests', 'node_modules', 'three', 'build'), join(WEB, 'three'), { recursive: true });
+cpSync(join(ROOT, 'tests', 'node_modules', 'three', 'examples', 'jsm'), join(WEB, 'jsm'), { recursive: true });
+cpSync(join(ROOT, 'assets'), WEB, { recursive: true }); // reference pages load assets over HTTP
 for (const f of readdirSync(join(ROOT, 'tests', 'web'))) cpSync(join(ROOT, 'tests', 'web', f), join(WEB, f));
 
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.png': 'image/png' };
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm',
+                '.png': 'image/png', '.jpg': 'image/jpeg', '.json': 'application/json', '.hdr': 'application/octet-stream' };
 const server = createServer((req, res) => {
   const path = join(WEB, decodeURIComponent(new URL(req.url, 'http://x').pathname));
   if (!path.startsWith(WEB) || !existsSync(path)) { res.writeHead(404); res.end(); return; }
@@ -49,6 +52,7 @@ async function render(url) {
   page.on('pageerror', (e) => errors.push(String(e)));
   await page.goto(url);
   await page.waitForFunction(() => window.triStopped === true, null, { timeout: 60000 });
+  await page.evaluate(() => document.getElementById('tri-stats')?.remove()); // Stats overlay
   const png = await page.locator('canvas').screenshot();
   await page.close();
   return { png, errors };

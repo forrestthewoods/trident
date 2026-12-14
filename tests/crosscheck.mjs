@@ -4,6 +4,7 @@
 //   node tests/crosscheck.mjs path/to/crosscheck-output.json
 import * as THREE from 'three';
 import { readFileSync } from 'node:fs';
+import { makeRandom } from './web/tri_random.js';
 
 const out = {};
 const put = (name, arr) => { out[name] = Array.from(arr, Number); };
@@ -116,6 +117,55 @@ put('color_hex', col(new THREE.Color(0x3a7fd5)));
 put('color_hex_dark', col(new THREE.Color(0x020304)));
 put('color_hsl', col(new THREE.Color().setHSL(0.61, 0.7, 0.45)));
 put('color_get_hex', [new THREE.Color(0x3a7fd5).getHex()]);
+
+{
+  Math.random = makeRandom(7);
+  const seq = [];
+  for (let i = 0; i < 5; i++) seq.push(Math.random());
+  seq.push(THREE.MathUtils.randFloat(-3, 5));
+  seq.push(THREE.MathUtils.randFloatSpread(10));
+  seq.push(THREE.MathUtils.randInt(1, 6));
+  put('random_sequence', seq);
+  put('quaternion_random', q4(new THREE.Quaternion().random()));
+}
+
+const geoNoGroups = (name, g) => {
+  for (const a of ['position', 'normal', 'uv']) put(`${name}.${a}`, g.attributes[a].array);
+  put(`${name}.index`, g.index.array);
+  put(`${name}.groups`, []);
+};
+geoNoGroups('torus_knot', new THREE.TorusKnotGeometry(10, 3, 64, 8, 2, 3));
+geoNoGroups('torus', new THREE.TorusGeometry(2, 0.5, 6, 10, 5.0));
+{
+  const g = new THREE.BoxGeometry(1, 1, 1, 1, 1, 1);
+  g.rotateX(0.4); g.scale(2, 1, 0.5); g.translate(3, -1, 2); g.center();
+  put('geometry_transforms.position', g.attributes.position.array);
+  put('geometry_transforms.normal', g.attributes.normal.array);
+}
+{
+  const json = JSON.parse(readFileSync(new URL('../assets/models/json/suzanne_buffergeometry.json', import.meta.url), 'utf8'));
+  const g = new THREE.BufferGeometryLoader().parse(json);
+  put('loader_suzanne.position', g.attributes.position.array);
+  put('loader_suzanne.index', g.index.array);
+  g.computeVertexNormals();
+  put('loader_suzanne.normal', g.attributes.normal.array);
+}
+{
+  const mesh = new THREE.InstancedMesh(new THREE.BufferGeometry(), undefined, 3);
+  const m4 = new THREE.Matrix4().compose(new THREE.Vector3(1, 2, 3), new THREE.Quaternion().setFromEuler(new THREE.Euler(0.1, 0.2, 0.3)), new THREE.Vector3(2, 2, 2));
+  mesh.setMatrixAt(1, m4);
+  mesh.setColorAt(2, new THREE.Color(0x336699));
+  put('instanced_matrix', mesh.instanceMatrix.array);
+  put('instanced_color', mesh.instanceColor.array);
+  const o = new THREE.Object3D();
+  o.position.set(1, 0, 0);
+  o.applyMatrix4(m4);
+  put('apply_matrix4_position', v3(o.position));
+  put('apply_matrix4_quaternion', q4(o.quaternion));
+  put('apply_matrix4_scale', v3(o.scale));
+  const spot = new THREE.SpotLight(0xffffff, 2);
+  put('spot_light_defaults', [spot.position.x, spot.position.y, spot.position.z, spot.shadow.mapSize.x, spot.shadow.camera.fov, spot.shadow.bias]);
+}
 
 // ---- compare ----
 const c = JSON.parse(readFileSync(process.argv[2], 'utf8'));

@@ -192,6 +192,57 @@ int main(void) {
     float hex = (float)tri_color_get_hex(tri_color_hex(0x3a7fd5));
     out_floats("color_get_hex", &hex, 1);
 
+    /* Random numbers (Math.random replaced by the same sfc32 generator in JS) */
+    tri_math_random_seed(7);
+    float rnd[8];
+    for (int i = 0; i < 5; i++) rnd[i] = (float)tri_math_random();
+    rnd[5] = tri_rand_float(-3, 5);
+    rnd[6] = tri_rand_float_spread(10);
+    rnd[7] = (float)tri_rand_int(1, 6);
+    out_floats("random_sequence", rnd, 8);
+    out_quat("quaternion_random", tri_quat_random());
+
+    /* More geometries */
+    TriBufferGeometry* knot = tri_torus_knot_geometry_new(10, 3, 64, 8, 2, 3);
+    out_geometry("torus_knot", knot);
+    TriBufferGeometry* torus = tri_torus_geometry_new(2, 0.5f, 6, 10, 5.0f);
+    out_geometry("torus", torus);
+    TriBufferGeometry* moved = tri_box_geometry_new(1, 1, 1, 1, 1, 1);
+    tri_buffer_geometry_rotate_x(moved, 0.4f);
+    tri_buffer_geometry_scale(moved, 2, 1, 0.5f);
+    tri_buffer_geometry_translate(moved, 3, -1, 2);
+    tri_buffer_geometry_center(moved);
+    out_attr("geometry_transforms.position", tri_buffer_geometry_get_attribute(moved, "position"));
+    out_attr("geometry_transforms.normal", tri_buffer_geometry_get_attribute(moved, "normal"));
+
+    /* BufferGeometryLoader */
+    TriBufferGeometry* suzanne = tri_buffer_geometry_loader_load("assets/models/json/suzanne_buffergeometry.json");
+    if (suzanne) {
+        out_attr("loader_suzanne.position", tri_buffer_geometry_get_attribute(suzanne, "position"));
+        out_attr("loader_suzanne.index", suzanne->index);
+        tri_buffer_geometry_compute_vertex_normals(suzanne);
+        out_attr("loader_suzanne.normal", tri_buffer_geometry_get_attribute(suzanne, "normal"));
+    }
+
+    /* InstancedMesh and object.applyMatrix4 */
+    TriInstancedMesh* inst = tri_instanced_mesh_new(knot, NULL, 3);
+    TriMatrix4 im = tri_mat4_compose(tri_vec3(1, 2, 3), tri_quat_set_from_euler(tri_euler(0.1f, 0.2f, 0.3f, TRI_EULER_XYZ)), tri_vec3(2, 2, 2));
+    tri_instanced_mesh_set_matrix_at(inst, 1, &im);
+    tri_instanced_mesh_set_color_at(inst, 2, tri_color_hex(0x336699));
+    out_attr("instanced_matrix", inst->instanceMatrix);
+    out_attr("instanced_color", inst->instanceColor);
+    TriObject3D* applied = tri_object3d_new();
+    applied->position = tri_vec3(1, 0, 0);
+    tri_object3d_apply_matrix4(applied, &im);
+    out_vec3("apply_matrix4_position", applied->position);
+    out_quat("apply_matrix4_quaternion", applied->quaternion);
+    out_vec3("apply_matrix4_scale", applied->scale);
+
+    /* SpotLight defaults */
+    TriSpotLight* spot = tri_spot_light_new(0xffffff, 2, 0, TRI_PI / 3, 0, 2);
+    float spotDefaults[6] = { spot->position.x, spot->position.y, spot->position.z, spot->shadow->mapSize.x, spot->shadow->camera->objectType == TRI_PERSPECTIVE_CAMERA ? ((TriPerspectiveCamera*)spot->shadow->camera)->fov : 0, spot->shadow->bias };
+    out_floats("spot_light_defaults", spotDefaults, 6);
+
     printf("\n}\n");
 
     /* release everything, so sanitizer builds can check the free functions for leaks */
@@ -207,5 +258,12 @@ int main(void) {
     tri_buffer_geometry_dispose(partial);
     tri_buffer_geometry_dispose(plane);
     tri_buffer_geometry_dispose(custom);
+    tri_object3d_free(inst);
+    tri_object3d_free(applied);
+    tri_object3d_free(spot);
+    tri_buffer_geometry_dispose(knot);
+    tri_buffer_geometry_dispose(torus);
+    tri_buffer_geometry_dispose(moved);
+    if (suzanne) tri_buffer_geometry_dispose(suzanne);
     return 0;
 }

@@ -43,7 +43,12 @@ bool tri__is_camera(const TriObject3D* o) {
 
 bool tri__is_light(const TriObject3D* o) {
     return o->objectType == TRI_AMBIENT_LIGHT || o->objectType == TRI_DIRECTIONAL_LIGHT ||
-           o->objectType == TRI_POINT_LIGHT;
+           o->objectType == TRI_POINT_LIGHT || o->objectType == TRI_SPOT_LIGHT ||
+           o->objectType == TRI_HEMISPHERE_LIGHT;
+}
+
+bool tri__is_mesh(const TriObject3D* o) {
+    return o->objectType == TRI_MESH || o->objectType == TRI_INSTANCED_MESH || o->objectType == TRI_SKINNED_MESH;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -82,6 +87,8 @@ TriGroup* tri_group_new(void) { return (TriGroup*)tri__object_new(sizeof(TriGrou
 
 TriScene* tri_scene_new(void) {
     TriScene* s = (TriScene*)tri__object_new(sizeof(TriScene), TRI_SCENE, "Scene");
+    s->backgroundIntensity = 1;
+    s->environmentIntensity = 1;
     return s;
 }
 
@@ -96,6 +103,62 @@ static void tri__camera_init(TriCamera* c) {
     c->matrixWorldInverse = tri_mat4_identity();
     c->projectionMatrix = tri_mat4_identity();
     c->projectionMatrixInverse = tri_mat4_identity();
+}
+
+TriInstancedMesh* tri_instanced_mesh_new(TriBufferGeometry* geometry, void* material, int count) {
+    TriInstancedMesh* m = (TriInstancedMesh*)tri__object_new(sizeof(TriInstancedMesh), TRI_INSTANCED_MESH, "InstancedMesh");
+    m->geometry = geometry;
+    m->material = material ? tri__as_material(material, "tri_instanced_mesh_new") : NULL;
+    if (count < 0) count = 0;
+    m->count = count;
+    m->instanceMatrix = tri_instanced_buffer_attribute_new(NULL, count, 16);
+    TriMatrix4 identity = tri_mat4_identity();
+    for (int i = 0; i < count; i++) memcpy((float*)m->instanceMatrix->array + i * 16, identity.elements, sizeof(float) * 16);
+    m->frustumCulled = false; /* trident does not cull yet; keep three.js semantics simple */
+    return m;
+}
+
+static bool tri__instance_index_ok(const TriInstancedMesh* m, int index, const char* func) {
+    if (!m || m->_magic != TRI_MAGIC_OBJECT3D || m->objectType != TRI_INSTANCED_MESH) {
+        TRI_LOG_ERROR("%s: argument is not an InstancedMesh", func);
+        return false;
+    }
+    if (index < 0 || index >= m->instanceMatrix->count) {
+        TRI_LOG_ERROR("%s: index %d out of range", func, index);
+        return false;
+    }
+    return true;
+}
+
+void tri_instanced_mesh_set_matrix_at(TriInstancedMesh* m, int index, const TriMatrix4* matrix) {
+    if (!tri__instance_index_ok(m, index, "tri_instanced_mesh_set_matrix_at")) return;
+    memcpy((float*)m->instanceMatrix->array + index * 16, matrix->elements, sizeof(float) * 16);
+}
+
+TriMatrix4 tri_instanced_mesh_get_matrix_at(const TriInstancedMesh* m, int index) {
+    TriMatrix4 r = tri_mat4_identity();
+    if (!tri__instance_index_ok(m, index, "tri_instanced_mesh_get_matrix_at")) return r;
+    memcpy(r.elements, (const float*)m->instanceMatrix->array + index * 16, sizeof(float) * 16);
+    return r;
+}
+
+void tri_instanced_mesh_set_color_at(TriInstancedMesh* m, int index, TriColor color) {
+    if (!tri__instance_index_ok(m, index, "tri_instanced_mesh_set_color_at")) return;
+    if (!m->instanceColor) {
+        /* three.js fills new instance colors with white */
+        int n = m->instanceMatrix->count;
+        m->instanceColor = tri_instanced_buffer_attribute_new(NULL, n, 3);
+        float* c = (float*)m->instanceColor->array;
+        for (int i = 0; i < n * 3; i++) c[i] = 1.0f;
+    }
+    float* c = (float*)m->instanceColor->array + index * 3;
+    c[0] = color.r; c[1] = color.g; c[2] = color.b;
+}
+
+TriColor tri_instanced_mesh_get_color_at(const TriInstancedMesh* m, int index) {
+    if (!tri__instance_index_ok(m, index, "tri_instanced_mesh_get_color_at") || !m->instanceColor) return tri_color_rgb(1, 1, 1);
+    const float* c = (const float*)m->instanceColor->array + index * 3;
+    return tri_color_rgb(c[0], c[1], c[2]);
 }
 
 TriPerspectiveCamera* tri_perspective_camera_new(float fov, float aspect, float near, float far) {
@@ -157,6 +220,21 @@ static void* tri__light_new(size_t size, TriObjectType objectType, const char* t
     return l;
 }
 
+static TriLightShadow* tri__light_shadow_new(TriCamera* camera) {
+    TriLightShadow* s = (TriLightShadow*)tri__alloc(sizeof(TriLightShadow));
+    s->camera = camera;
+    s->mapSize = tri_vec2(512, 512);
+    s->bias = 0;
+    s->normalBias = 0;
+    s->radius = 1;
+    s->intensity = 1;
+    s->focus = 1;
+    s->autoUpdate = true;
+    s->needsUpdate = false;
+    s->matrix = tri_mat4_identity();
+    return s;
+}
+
 TriAmbientLight* tri_ambient_light_new(uint32_t hex, float intensity) {
     return (TriAmbientLight*)tri__light_new(sizeof(TriAmbientLight), TRI_AMBIENT_LIGHT, "AmbientLight", hex, intensity);
 }
@@ -165,6 +243,30 @@ TriDirectionalLight* tri_directional_light_new(uint32_t hex, float intensity) {
     TriDirectionalLight* l = (TriDirectionalLight*)tri__light_new(sizeof(TriDirectionalLight), TRI_DIRECTIONAL_LIGHT, "DirectionalLight", hex, intensity);
     l->position = tri_vec3(0, 1, 0); /* Object3D.DEFAULT_UP, as in three.js */
     l->target = tri_object3d_new();
+    tri_object3d_update_matrix(l);
+    /* DirectionalLightShadow: OrthographicCamera(-5, 5, 5, -5, 0.5, 500) */
+    l->shadow = tri__light_shadow_new((TriCamera*)tri_orthographic_camera_new(-5, 5, 5, -5, 0.5f, 500));
+    return l;
+}
+
+TriSpotLight* tri_spot_light_new(uint32_t hex, float intensity, float distance, float angle, float penumbra, float decay) {
+    TriSpotLight* l = (TriSpotLight*)tri__light_new(sizeof(TriSpotLight), TRI_SPOT_LIGHT, "SpotLight", hex, intensity);
+    l->position = tri_vec3(0, 1, 0); /* Object3D.DEFAULT_UP */
+    l->target = tri_object3d_new();
+    l->distance = distance;
+    l->angle = angle;
+    l->penumbra = penumbra;
+    l->decay = decay;
+    tri_object3d_update_matrix(l);
+    /* SpotLightShadow: PerspectiveCamera(50, 1, 0.5, 500) */
+    l->shadow = tri__light_shadow_new((TriCamera*)tri_perspective_camera_new(50, 1, 0.5f, 500));
+    return l;
+}
+
+TriHemisphereLight* tri_hemisphere_light_new(uint32_t sky, uint32_t ground, float intensity) {
+    TriHemisphereLight* l = (TriHemisphereLight*)tri__light_new(sizeof(TriHemisphereLight), TRI_HEMISPHERE_LIGHT, "HemisphereLight", sky, intensity);
+    l->groundColor = tri_color_hex(ground);
+    l->position = tri_vec3(0, 1, 0); /* Object3D.DEFAULT_UP */
     tri_object3d_update_matrix(l);
     return l;
 }
@@ -184,9 +286,20 @@ void tri_object3d_free(void* object) {
         TriObject3D* child = o->children[o->childrenCount - 1];
         tri_object3d_free(child); /* removes itself from o->children */
     }
-    if (o->objectType == TRI_DIRECTIONAL_LIGHT) {
-        TriDirectionalLight* l = (TriDirectionalLight*)o;
-        if (l->target && !l->target->parent) tri_object3d_free(l->target);
+    if (o->objectType == TRI_DIRECTIONAL_LIGHT || o->objectType == TRI_SPOT_LIGHT) {
+        TriObject3D* target = o->objectType == TRI_SPOT_LIGHT ? ((TriSpotLight*)o)->target : ((TriDirectionalLight*)o)->target;
+        if (target && !target->parent) tri_object3d_free(target);
+    }
+    if (tri__is_light(o) && ((TriLight*)o)->shadow) {
+        TriLightShadow* s = ((TriLight*)o)->shadow;
+        if (s->camera) tri_object3d_free(s->camera);
+        if (s->map) tri_render_target_dispose(s->map);
+        tri__free(s);
+    }
+    if (o->objectType == TRI_INSTANCED_MESH) {
+        TriInstancedMesh* m = (TriInstancedMesh*)o;
+        tri_buffer_attribute_free(m->instanceMatrix);
+        if (m->instanceColor) tri_buffer_attribute_free(m->instanceColor);
     }
     tri__free(o->children);
     o->_magic = 0;
@@ -368,6 +481,18 @@ void tri_object3d_translate_on_axis(void* object, TriVector3 axis, float distanc
     tri__sync_rotation(o);
     TriVector3 v = tri_vec3_apply_quaternion(axis, o->quaternion);
     o->position = tri_vec3_add(o->position, tri_vec3_multiply_scalar(v, distance));
+}
+
+void tri_object3d_apply_matrix4(void* object, const TriMatrix4* m) {
+    TriObject3D* o = tri__as_object3d(object, "tri_object3d_apply_matrix4");
+    if (!o) return;
+    if (o->matrixAutoUpdate) tri_object3d_update_matrix(o);
+    TriMatrix4 mm = tri_mat4_multiply(m, &o->matrix);
+    o->matrix = mm;
+    tri_mat4_decompose(&mm, &o->position, &o->quaternion, &o->scale);
+    o->rotation = tri_euler_set_from_quaternion(o->quaternion, o->rotation.order);
+    o->_syncedRotation = o->rotation;
+    o->_syncedQuaternion = o->quaternion;
 }
 
 TriVector3 tri_object3d_get_world_position(void* object) {

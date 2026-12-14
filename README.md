@@ -39,15 +39,34 @@ and it is [examples/cube/main.c](examples/cube/main.c), with the original JavaSc
 
 ## Status
 
-Step 1 (this skeleton) has:
+Working and tested against three.js:
 
-- **Math**: Vector3, Quaternion, Euler (all 6 orders), Matrix4, Matrix3 normal matrix, Color with three.js color management.
-- **Scene graph**: Object3D, Group, Scene, Mesh, PerspectiveCamera, OrthographicCamera, AmbientLight, DirectionalLight, PointLight; add/remove, traverse, lookAt, rotateOnAxis, translateOnAxis, world position/direction.
-- **Geometry**: BufferAttribute, BufferGeometry (custom attributes, index, groups, drawRange, computeVertexNormals), BoxGeometry, PlaneGeometry, SphereGeometry.
-- **Materials**: MeshBasicMaterial, MeshLambertMaterial, MeshPhongMaterial, MeshNormalMaterial, with side, transparent, opacity, depthTest, depthWrite.
-- **Renderer**: WebGLRenderer-style `render(scene, camera)`, animation loop, clear color, scene background, opaque/transparent sorting, antialias.
+- **Math**: Vector2/3/4, Quaternion (incl. `random`, `setFromUnitVectors`), Euler (all 6 orders), Matrix4, Matrix3, Color with three.js color management, a seedable `Math.random` replacement (`tri_math_random`) and MathUtils `randFloat`/`randFloatSpread`/`randInt`.
+- **Scene graph**: Object3D, Group, Scene, Mesh, InstancedMesh (`setMatrixAt`, `setColorAt`), PerspectiveCamera, OrthographicCamera, AmbientLight, HemisphereLight, DirectionalLight, PointLight, SpotLight; add/remove, traverse, lookAt, applyMatrix4, rotateOnAxis, translateOnAxis, world position/direction.
+- **Geometry**: BufferAttribute, InstancedBufferAttribute, BufferGeometry (custom attributes, index, groups, drawRange, computeVertexNormals, applyMatrix4, translate/rotate/scale/center, clone), Box/Plane/Sphere/Torus/TorusKnot geometry, `BufferGeometryUtils.mergeGeometries`, BufferGeometryLoader (three.js JSON).
+- **Materials**: MeshBasic, MeshLambert, MeshPhong, MeshNormal, with side, transparent, opacity, blending, depthTest/Write, vertexColors, flatShading.
+- **Renderer**: `render(scene, camera)`, animation loop, clear color, scene background, opaque/transparent sorting, antialias, instanced drawing, one precompiled program per material type and vertex layout (no runtime shader compilation).
+- **Addons**: OrbitControls (mouse, wheel, touch, damping, autoRotate), Stats.
+- **Input**: pointer, wheel and key events in CSS pixels via `tri_window_add_event_listener`.
 
-Next: textures, MeshStandardMaterial (PBR), shadows, instancing, glTF, skinning, post-processing, and the six milestone demo ports.
+Written, and switched on as the demos that need them land (not yet covered by a pixel test):
+MeshStandardMaterial (r187 PBR with the DFG LUT), textures and TextureLoader / RGBELoader (stb_image),
+render targets, PCF shadow maps for directional and spot lights, fog, tone mapping.
+
+Next: environment maps (PMREM), glTF, skinning and animation, post-processing, GPGPU, and the
+remaining milestone demos (shadowmap viewer, glTF helmet, skinning blending, bloom, GPGPU birds).
+
+### Examples
+
+| example | three.js original | notes |
+| --- | --- | --- |
+| [cube](examples/cube/main.c) | manual: creating a scene | |
+| [materials](examples/materials/main.c) | (trident test scene) | every material type and light |
+| [instancing_performance](examples/instancing_performance/main.c) | [webgl_instancing_performance](https://threejs.org/examples/#webgl_instancing_performance) | keys 1/2/3 switch method, +/- change the count (the original uses lil-gui) |
+
+Assets live in `assets/` at the same paths as in three.js's `examples/` folder, and each example
+lists the ones it needs in `examples/<name>/assets.txt` (embedded in web builds, copied next to
+native builds).
 
 ## Building
 
@@ -103,6 +122,13 @@ The generated headers are committed, so you only need it after editing a shader.
 | `window.innerWidth` | `tri_window_inner_width()` |
 | `window.addEventListener('resize', fn)` | `tri_window_add_resize_listener(fn, user)` |
 | `renderer.setAnimationLoop(animate)` | `tri_renderer_set_animation_loop(renderer, animate, user)`, called last in `main` |
+| `renderer.toneMapping = THREE.ACESFilmicToneMapping` | `renderer->toneMapping = TRI_ACES_FILMIC_TONE_MAPPING` (renderer fields are public) |
+| `new THREE.InstancedMesh(g, m, 1000)` | `tri_instanced_mesh_new(g, m, 1000)` |
+| `mesh.setMatrixAt(i, matrix)` | `tri_instanced_mesh_set_matrix_at(mesh, i, &matrix)` |
+| `Math.random()` | `tri_math_random()` (seedable with `tri_math_random_seed`) |
+| `new BufferGeometryLoader().load(url, cb)` | `g = tri_buffer_geometry_loader_load(path)` (synchronous) |
+| `new OrbitControls(camera, renderer.domElement)` | `tri_orbit_controls_new(camera)`; call `tri_orbit_controls_update(c, 0)` per frame |
+| `element.addEventListener('pointerdown', fn)` | `tri_window_add_event_listener(fn, user)` (one callback gets every input event) |
 
 Rules of thumb:
 
@@ -120,8 +146,8 @@ Rules of thumb:
 
 ## Tests
 
-- `tests/run_tests.sh` runs about 70 math, scene-graph, geometry and color checks through trident
-  and through the real three.js (via npm), and compares every number (2,600+ values).
+- `tests/run_tests.sh` runs about 90 math, scene-graph, geometry, loader and color checks through
+  trident and through the real three.js (via npm), and compares every number (17,000+ values).
 - `tests/run_web_tests.sh` builds the WebAssembly examples, renders each one in headless Chromium
   with a fixed clock, renders the same scene written in three.js (`tests/web/three_<example>.html`),
   and compares the two images pixel by pixel. Needs Playwright with Chromium.
@@ -135,7 +161,10 @@ include/trident.h        the whole public API
 src/                     implementation (math, scene graph, geometry, materials, renderer, app)
 src/shaders/             material shaders (.glsl) and their generated headers
 third_party/sokol/       vendored sokol headers
+third_party/stb/         vendored stb_image
+assets/                  example assets, at three.js's examples/ paths
 examples/<name>/main.c   one folder per example; every build script builds them all
+examples/<name>/assets.txt  assets the example loads (optional)
 web/shell.html           page template for web builds
 tests/                   three.js cross-checks and browser pixel tests
 tools/                   shader compiler scripts

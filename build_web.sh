@@ -27,7 +27,8 @@ echo "building libtrident ($MODE, wasm)"
 OBJS=()
 for src in src/*.c; do
     obj="$OUT/obj/$(basename "${src%.c}").o"
-    if [ "$(basename "$src")" = "tri_sokol.c" ]; then
+    case "$(basename "$src")" in tri_sokol.c|tri_vendor_*.c) vendored=1 ;; *) vendored=0 ;; esac
+    if [ "$vendored" = 1 ]; then
         emcc -std=c11 $OPT -Isrc -Ithird_party/sokol -c "$src" -o "$obj"
     else
         emcc $CFLAGS -c "$src" -o "$obj"
@@ -41,7 +42,15 @@ LINKS=""
 for dir in examples/*/; do
     name=$(basename "$dir")
     echo "building $name"
-    emcc $CFLAGS "$dir"main.c "$OUT/libtrident.a" $LDFLAGS -o "$OUT/$name.html"
+    # assets listed in examples/<name>/assets.txt (paths under assets/) are embedded
+    # into the build at the same relative path, so the C code opens them unchanged
+    ASSETS=""
+    if [ -f "$dir"assets.txt ]; then
+        while IFS= read -r asset || [ -n "$asset" ]; do
+            [ -n "$asset" ] && ASSETS="$ASSETS --embed-file assets/$asset@$asset"
+        done < "$dir"assets.txt
+    fi
+    emcc $CFLAGS "$dir"main.c "$OUT/libtrident.a" $LDFLAGS $ASSETS -o "$OUT/$name.html"
     LINKS="$LINKS    <li><a href=\"$name.html\">$name</a></li>\n"
 done
 printf "<!doctype html>\n<meta charset=\"utf-8\">\n<title>trident examples</title>\n<h1>trident examples</h1>\n<ul>\n$LINKS</ul>\n" > "$OUT/index.html"

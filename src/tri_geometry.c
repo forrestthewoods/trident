@@ -43,6 +43,12 @@ TriBufferAttribute* tri_index_attribute_new(const uint32_t* data, int count) {
     return a;
 }
 
+TriBufferAttribute* tri_instanced_buffer_attribute_new(const float* data, int count, int itemSize) {
+    TriBufferAttribute* a = tri_buffer_attribute_new(data, count, itemSize);
+    a->meshPerAttribute = 1;
+    return a;
+}
+
 void tri_buffer_attribute_free(TriBufferAttribute* a) {
     if (!a) return;
     tri__renderer_release_attribute(a);
@@ -71,6 +77,11 @@ void tri_buffer_attribute_set_xyz(TriBufferAttribute* a, int index, float x, flo
     if (a->itemSize > 0) f[0] = x;
     if (a->itemSize > 1) f[1] = y;
     if (a->itemSize > 2) f[2] = z;
+}
+
+void tri_buffer_attribute_set_xyzw(TriBufferAttribute* a, int index, float x, float y, float z, float w) {
+    tri_buffer_attribute_set_xyz(a, index, x, y, z);
+    if (a->arrayType == TRI_FLOAT32 && a->itemSize > 3) ((float*)a->array)[(size_t)index * (size_t)a->itemSize + 3] = w;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -162,6 +173,160 @@ void tri_buffer_geometry_compute_vertex_normals(TriBufferGeometry* g) {
         f[0] = n.x; f[1] = n.y; f[2] = n.z;
     }
     normal->needsUpdate = true;
+}
+
+void tri_buffer_geometry_apply_matrix4(TriBufferGeometry* g, const TriMatrix4* m) {
+    TriBufferAttribute* pos = tri_buffer_geometry_get_attribute(g, "position");
+    if (pos && pos->arrayType == TRI_FLOAT32 && pos->itemSize == 3) {
+        float* f = (float*)pos->array;
+        for (int i = 0; i < pos->count; i++) {
+            TriVector3 v = tri_vec3_apply_matrix4(tri_vec3(f[i * 3], f[i * 3 + 1], f[i * 3 + 2]), m);
+            f[i * 3] = v.x; f[i * 3 + 1] = v.y; f[i * 3 + 2] = v.z;
+        }
+        pos->needsUpdate = true;
+    }
+    TriBufferAttribute* nrm = tri_buffer_geometry_get_attribute(g, "normal");
+    if (nrm && nrm->arrayType == TRI_FLOAT32 && nrm->itemSize == 3) {
+        TriMatrix3 nm = tri_mat3_get_normal_matrix(m);
+        float* f = (float*)nrm->array;
+        for (int i = 0; i < nrm->count; i++) {
+            TriVector3 v = tri_vec3_normalize(tri_vec3_apply_matrix3(tri_vec3(f[i * 3], f[i * 3 + 1], f[i * 3 + 2]), &nm));
+            f[i * 3] = v.x; f[i * 3 + 1] = v.y; f[i * 3 + 2] = v.z;
+        }
+        nrm->needsUpdate = true;
+    }
+}
+
+void tri_buffer_geometry_translate(TriBufferGeometry* g, float x, float y, float z) {
+    TriMatrix4 m = tri_mat4_make_translation(x, y, z);
+    tri_buffer_geometry_apply_matrix4(g, &m);
+}
+
+void tri_buffer_geometry_scale(TriBufferGeometry* g, float x, float y, float z) {
+    TriMatrix4 m = tri_mat4_make_scale(x, y, z);
+    tri_buffer_geometry_apply_matrix4(g, &m);
+}
+
+void tri_buffer_geometry_rotate_x(TriBufferGeometry* g, float angle) {
+    TriMatrix4 m = tri_mat4_make_rotation_x(angle);
+    tri_buffer_geometry_apply_matrix4(g, &m);
+}
+
+void tri_buffer_geometry_rotate_y(TriBufferGeometry* g, float angle) {
+    TriMatrix4 m = tri_mat4_make_rotation_y(angle);
+    tri_buffer_geometry_apply_matrix4(g, &m);
+}
+
+void tri_buffer_geometry_rotate_z(TriBufferGeometry* g, float angle) {
+    TriMatrix4 m = tri_mat4_make_rotation_z(angle);
+    tri_buffer_geometry_apply_matrix4(g, &m);
+}
+
+void tri_buffer_geometry_compute_bounding_box(TriBufferGeometry* g, TriVector3* outMin, TriVector3* outMax) {
+    TriVector3 mn = tri_vec3(INFINITY, INFINITY, INFINITY), mx = tri_vec3(-INFINITY, -INFINITY, -INFINITY);
+    TriBufferAttribute* pos = tri_buffer_geometry_get_attribute(g, "position");
+    if (pos) {
+        for (int i = 0; i < pos->count; i++) {
+            float x = tri_buffer_attribute_get_x(pos, i), y = tri_buffer_attribute_get_y(pos, i), z = tri_buffer_attribute_get_z(pos, i);
+            mn.x = fminf(mn.x, x); mn.y = fminf(mn.y, y); mn.z = fminf(mn.z, z);
+            mx.x = fmaxf(mx.x, x); mx.y = fmaxf(mx.y, y); mx.z = fmaxf(mx.z, z);
+        }
+    }
+    if (outMin) *outMin = mn;
+    if (outMax) *outMax = mx;
+}
+
+void tri_buffer_geometry_center(TriBufferGeometry* g) {
+    TriVector3 mn, mx;
+    tri_buffer_geometry_compute_bounding_box(g, &mn, &mx);
+    if (!(mn.x <= mx.x)) return;
+    TriVector3 c = tri_vec3_multiply_scalar(tri_vec3_add(mn, mx), 0.5f);
+    tri_buffer_geometry_translate(g, -c.x, -c.y, -c.z);
+}
+
+static TriBufferAttribute* tri__attr_clone(const TriBufferAttribute* a) {
+    TriBufferAttribute* c = (TriBufferAttribute*)tri__alloc(sizeof(TriBufferAttribute));
+    *c = *a;
+    size_t bytes = (a->arrayType == TRI_UINT16 ? 2 : 4) * (size_t)a->count * (size_t)a->itemSize;
+    c->array = tri__alloc(bytes > 0 ? bytes : 1);
+    if (bytes) memcpy(c->array, a->array, bytes);
+    c->_gpuBuffer = 0;
+    c->_gpuVersion = 0;
+    c->_gpuSize = 0;
+    c->needsUpdate = false;
+    c->version = 1;
+    return c;
+}
+
+TriBufferGeometry* tri_buffer_geometry_clone(const TriBufferGeometry* g) {
+    TriBufferGeometry* c = tri_buffer_geometry_new();
+    for (int i = 0; i < g->attributeCount; i++)
+        tri_buffer_geometry_set_attribute(c, g->attributes[i].name, tri__attr_clone(g->attributes[i].attribute));
+    if (g->index) tri_buffer_geometry_set_index(c, tri__attr_clone(g->index));
+    memcpy(c->groups, g->groups, sizeof(g->groups));
+    c->groupCount = g->groupCount;
+    c->drawRange = g->drawRange;
+    return c;
+}
+
+TriBufferGeometry* tri_merge_geometries(TriBufferGeometry* const* geometries, int count, bool useGroups) {
+    if (count <= 0) return NULL;
+    const TriBufferGeometry* first = geometries[0];
+    bool indexed = first->index != NULL;
+    for (int k = 1; k < count; k++) {
+        const TriBufferGeometry* g = geometries[k];
+        if ((g->index != NULL) != indexed || g->attributeCount != first->attributeCount) {
+            TRI_LOG_ERROR("tri_merge_geometries: geometry %d doesn't match the first one (index or attribute count)", k);
+            return NULL;
+        }
+        for (int a = 0; a < first->attributeCount; a++) {
+            const TriBufferAttribute* other = tri_buffer_geometry_get_attribute(g, first->attributes[a].name);
+            if (!other || other->itemSize != first->attributes[a].attribute->itemSize || other->arrayType != TRI_FLOAT32) {
+                TRI_LOG_ERROR("tri_merge_geometries: geometry %d is missing attribute '%s' or it differs", k, first->attributes[a].name);
+                return NULL;
+            }
+        }
+    }
+    TriBufferGeometry* out = tri_buffer_geometry_new();
+    for (int a = 0; a < first->attributeCount; a++) {
+        const char* name = first->attributes[a].name;
+        int itemSize = first->attributes[a].attribute->itemSize;
+        int total = 0;
+        for (int k = 0; k < count; k++) total += tri_buffer_geometry_get_attribute(geometries[k], name)->count;
+        TriBufferAttribute* merged = tri_buffer_attribute_new(NULL, total, itemSize);
+        size_t offset = 0;
+        for (int k = 0; k < count; k++) {
+            const TriBufferAttribute* src = tri_buffer_geometry_get_attribute(geometries[k], name);
+            size_t n = (size_t)src->count * (size_t)itemSize;
+            memcpy((float*)merged->array + offset, src->array, n * sizeof(float));
+            offset += n;
+        }
+        tri_buffer_geometry_set_attribute(out, name, merged);
+    }
+    int start = 0;
+    if (indexed) {
+        int total = 0;
+        for (int k = 0; k < count; k++) total += geometries[k]->index->count;
+        uint32_t* idx = (uint32_t*)tri__alloc(sizeof(uint32_t) * (size_t)(total > 0 ? total : 1));
+        uint32_t vertexOffset = 0;
+        int o = 0;
+        for (int k = 0; k < count; k++) {
+            const TriBufferGeometry* g = geometries[k];
+            for (int i = 0; i < g->index->count; i++) idx[o++] = tri__index_at(g->index, i) + vertexOffset;
+            if (useGroups) tri_buffer_geometry_add_group(out, start, g->index->count, k);
+            start += g->index->count;
+            vertexOffset += (uint32_t)tri_buffer_geometry_get_attribute(g, "position")->count;
+        }
+        tri_buffer_geometry_set_index(out, tri_index_attribute_new(idx, total));
+        tri__free(idx);
+    } else if (useGroups) {
+        for (int k = 0; k < count; k++) {
+            int n = tri_buffer_geometry_get_attribute(geometries[k], "position")->count;
+            tri_buffer_geometry_add_group(out, start, n, k);
+            start += n;
+        }
+    }
+    return out;
 }
 
 void tri_buffer_geometry_dispose(TriBufferGeometry* g) {
@@ -391,5 +556,83 @@ TriBufferGeometry* tri_sphere_geometry_new(float radius, int widthSegments, int 
         }
     }
     tri__free(grid);
+    return tri__builder_finish(&b, g);
+}
+
+/* -------------------------------------------------------------------------- */
+/* TorusGeometry and TorusKnotGeometry (three.js)                              */
+/* -------------------------------------------------------------------------- */
+
+TriBufferGeometry* tri_torus_geometry_new(float radius, float tube, int radialSegments, int tubularSegments, float arc) {
+    TriBufferGeometry* g = tri_buffer_geometry_new();
+    TriGeometryBuilder b = { 0 };
+    for (int j = 0; j <= radialSegments; j++) {
+        float v = (float)j / (float)radialSegments * TRI_PI * 2;
+        for (int i = 0; i <= tubularSegments; i++) {
+            float u = (float)i / (float)tubularSegments * arc;
+            TriVector3 vertex = tri_vec3((radius + tube * cosf(v)) * cosf(u), (radius + tube * cosf(v)) * sinf(u), tube * sinf(v));
+            tri__fa_push(&b.vertices, vertex.x); tri__fa_push(&b.vertices, vertex.y); tri__fa_push(&b.vertices, vertex.z);
+            TriVector3 center = tri_vec3(radius * cosf(u), radius * sinf(u), 0);
+            TriVector3 n = tri_vec3_normalize(tri_vec3_sub(vertex, center));
+            tri__fa_push(&b.normals, n.x); tri__fa_push(&b.normals, n.y); tri__fa_push(&b.normals, n.z);
+            tri__fa_push(&b.uvs, (float)i / (float)tubularSegments);
+            tri__fa_push(&b.uvs, (float)j / (float)radialSegments);
+        }
+    }
+    for (int j = 1; j <= radialSegments; j++) {
+        for (int i = 1; i <= tubularSegments; i++) {
+            uint32_t a = (uint32_t)((tubularSegments + 1) * j + i - 1);
+            uint32_t bb = (uint32_t)((tubularSegments + 1) * (j - 1) + i - 1);
+            uint32_t c = (uint32_t)((tubularSegments + 1) * (j - 1) + i);
+            uint32_t d = (uint32_t)((tubularSegments + 1) * j + i);
+            tri__ia_push(&b.indices, a); tri__ia_push(&b.indices, bb); tri__ia_push(&b.indices, d);
+            tri__ia_push(&b.indices, bb); tri__ia_push(&b.indices, c); tri__ia_push(&b.indices, d);
+        }
+    }
+    return tri__builder_finish(&b, g);
+}
+
+static TriVector3 tri__torus_knot_curve(float u, float p, float q, float radius) {
+    float cu = cosf(u), su = sinf(u);
+    float quOverP = q / p * u;
+    float cs = cosf(quOverP);
+    return tri_vec3(radius * (2 + cs) * 0.5f * cu, radius * (2 + cs) * su * 0.5f, radius * sinf(quOverP) * 0.5f);
+}
+
+TriBufferGeometry* tri_torus_knot_geometry_new(float radius, float tube, int tubularSegments, int radialSegments, int p, int q) {
+    TriBufferGeometry* g = tri_buffer_geometry_new();
+    TriGeometryBuilder b = { 0 };
+    for (int i = 0; i <= tubularSegments; i++) {
+        float u = (float)i / (float)tubularSegments * (float)p * TRI_PI * 2;
+        TriVector3 P1 = tri__torus_knot_curve(u, (float)p, (float)q, radius);
+        TriVector3 P2 = tri__torus_knot_curve(u + 0.01f, (float)p, (float)q, radius);
+        TriVector3 T = tri_vec3_sub(P2, P1);
+        TriVector3 N = tri_vec3_add(P2, P1);
+        TriVector3 B = tri_vec3_cross(T, N);
+        N = tri_vec3_cross(B, T);
+        B = tri_vec3_normalize(B);
+        N = tri_vec3_normalize(N);
+        for (int j = 0; j <= radialSegments; j++) {
+            float v = (float)j / (float)radialSegments * TRI_PI * 2;
+            float cx = -tube * cosf(v);
+            float cy = tube * sinf(v);
+            TriVector3 vertex = tri_vec3(P1.x + (cx * N.x + cy * B.x), P1.y + (cx * N.y + cy * B.y), P1.z + (cx * N.z + cy * B.z));
+            tri__fa_push(&b.vertices, vertex.x); tri__fa_push(&b.vertices, vertex.y); tri__fa_push(&b.vertices, vertex.z);
+            TriVector3 n = tri_vec3_normalize(tri_vec3_sub(vertex, P1));
+            tri__fa_push(&b.normals, n.x); tri__fa_push(&b.normals, n.y); tri__fa_push(&b.normals, n.z);
+            tri__fa_push(&b.uvs, (float)i / (float)tubularSegments);
+            tri__fa_push(&b.uvs, (float)j / (float)radialSegments);
+        }
+    }
+    for (int j = 1; j <= tubularSegments; j++) {
+        for (int i = 1; i <= radialSegments; i++) {
+            uint32_t a = (uint32_t)((radialSegments + 1) * (j - 1) + (i - 1));
+            uint32_t bb = (uint32_t)((radialSegments + 1) * j + (i - 1));
+            uint32_t c = (uint32_t)((radialSegments + 1) * j + i);
+            uint32_t d = (uint32_t)((radialSegments + 1) * (j - 1) + i);
+            tri__ia_push(&b.indices, a); tri__ia_push(&b.indices, bb); tri__ia_push(&b.indices, d);
+            tri__ia_push(&b.indices, bb); tri__ia_push(&b.indices, c); tri__ia_push(&b.indices, d);
+        }
+    }
     return tri__builder_finish(&b, g);
 }

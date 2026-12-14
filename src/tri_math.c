@@ -528,3 +528,77 @@ TriColor tri_color_multiply_scalar(TriColor c, float s) { c.r *= s; c.g *= s; c.
 TriColor tri_color_lerp(TriColor a, TriColor b, float t) {
     return tri_color_rgb(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t);
 }
+
+/* -------------------------------------------------------------------------- */
+/* Random numbers                                                              */
+/* -------------------------------------------------------------------------- */
+
+/* sfc32 (Chris Doty-Humphrey's Small Fast Counting generator, public domain).
+   tests/web uses the same generator in JavaScript, so ported demos that call
+   Math.random() can be compared pixel for pixel against three.js. */
+static uint32_t tri__rng[4];
+static bool tri__rng_seeded;
+
+static uint32_t tri__sfc32(void) {
+    uint32_t* s = tri__rng;
+    uint32_t t = s[0] + s[1] + s[3];
+    s[3] += 1;
+    s[0] = s[1] ^ (s[1] >> 9);
+    s[1] = s[2] + (s[2] << 3);
+    s[2] = (s[2] << 21) | (s[2] >> 11);
+    s[2] += t;
+    return t;
+}
+
+void tri_math_random_seed(uint32_t seed) {
+    tri__rng[0] = 0x9E3779B9u;
+    tri__rng[1] = 0x243F6A88u;
+    tri__rng[2] = 0xB7E15162u;
+    tri__rng[3] = seed;
+    for (int i = 0; i < 15; i++) tri__sfc32();
+    tri__rng_seeded = true;
+}
+
+double tri_math_random(void) {
+    if (!tri__rng_seeded) tri_math_random_seed(1);
+    return (double)tri__sfc32() / 4294967296.0;
+}
+
+float tri_rand_float(float low, float high) { return (float)(low + tri_math_random() * (high - low)); }
+float tri_rand_float_spread(float range) { return (float)(range * (0.5 - tri_math_random())); }
+int tri_rand_int(int low, int high) { return low + (int)floor(tri_math_random() * (high - low + 1)); }
+
+TriQuaternion tri_quat_random(void) {
+    /* Ken Shoemake, uniform random rotations (three.js Quaternion.random) */
+    double theta1 = 2 * 3.141592653589793 * tri_math_random();
+    double theta2 = 2 * 3.141592653589793 * tri_math_random();
+    double x0 = tri_math_random();
+    double r1 = sqrt(1 - x0);
+    double r2 = sqrt(x0);
+    TriQuaternion q = { (float)(r1 * sin(theta1)), (float)(r1 * cos(theta1)), (float)(r2 * sin(theta2)), (float)(r2 * cos(theta2)) };
+    return q;
+}
+
+TriVector3 tri_vec3_apply_matrix3(TriVector3 v, const TriMatrix3* m) {
+    const float* e = m->elements;
+    return tri_vec3(e[0] * v.x + e[3] * v.y + e[6] * v.z,
+                    e[1] * v.x + e[4] * v.y + e[7] * v.z,
+                    e[2] * v.x + e[5] * v.y + e[8] * v.z);
+}
+
+TriQuaternion tri_quat_set_from_unit_vectors(TriVector3 vFrom, TriVector3 vTo) {
+    /* assumes direction vectors are normalized (three.js Quaternion.setFromUnitVectors) */
+    float r = tri_vec3_dot(vFrom, vTo) + 1;
+    TriQuaternion q;
+    if (r < 1e-8f) {
+        r = 0;
+        if (fabsf(vFrom.x) > fabsf(vFrom.z)) { q.x = -vFrom.y; q.y = vFrom.x; q.z = 0; q.w = r; }
+        else { q.x = 0; q.y = -vFrom.z; q.z = vFrom.y; q.w = r; }
+    } else {
+        q.x = vFrom.y * vTo.z - vFrom.z * vTo.y;
+        q.y = vFrom.z * vTo.x - vFrom.x * vTo.z;
+        q.z = vFrom.x * vTo.y - vFrom.y * vTo.x;
+        q.w = r;
+    }
+    return tri_quat_normalize(q);
+}

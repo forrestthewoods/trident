@@ -105,6 +105,7 @@ float      tri_vec3_distance_to(TriVector3 a, TriVector3 b);
 TriVector3 tri_vec3_normalize(TriVector3 v);
 TriVector3 tri_vec3_lerp(TriVector3 a, TriVector3 b, float t);
 TriVector3 tri_vec3_apply_matrix4(TriVector3 v, const TriMatrix4* m);    /* with perspective divide */
+TriVector3 tri_vec3_apply_matrix3(TriVector3 v, const TriMatrix3* m);
 TriVector3 tri_vec3_apply_quaternion(TriVector3 v, TriQuaternion q);
 TriVector3 tri_vec3_transform_direction(TriVector3 v, const TriMatrix4* m); /* normalized */
 TriVector3 tri_vec3_set_from_matrix_position(const TriMatrix4* m);
@@ -120,6 +121,7 @@ TriQuaternion tri_quat_normalize(TriQuaternion q);
 TriQuaternion tri_quat_invert(TriQuaternion q);
 TriQuaternion tri_quat_slerp(TriQuaternion a, TriQuaternion b, float t);
 float         tri_quat_dot(TriQuaternion a, TriQuaternion b);
+TriQuaternion tri_quat_set_from_unit_vectors(TriVector3 from, TriVector3 to); /* Quaternion.setFromUnitVectors */
 
 /* Euler */
 TriEuler tri_euler(float x, float y, float z, TriEulerOrder order);
@@ -163,6 +165,15 @@ TriColor tri_color_lerp(TriColor a, TriColor b, float t);
 float    tri_srgb_to_linear(float c);
 float    tri_linear_to_srgb(float c);
 
+/* Math.random() replacement: a fast, seedable generator (sfc32), so ports are
+   reproducible. Returns [0, 1). The seed defaults to 1. */
+double   tri_math_random(void);
+void     tri_math_random_seed(uint32_t seed);
+float    tri_rand_float(float low, float high);        /* MathUtils.randFloat */
+float    tri_rand_float_spread(float range);           /* MathUtils.randFloatSpread */
+int      tri_rand_int(int low, int high);              /* MathUtils.randInt, inclusive */
+TriQuaternion tri_quat_random(void);                   /* Quaternion.random() */
+
 /* ========================================================================== */
 /*  Core: BufferAttribute and BufferGeometry                                   */
 /* ========================================================================== */
@@ -179,6 +190,7 @@ typedef struct TriBufferAttribute {
     int          itemSize;
     int          count;      /* number of items (array length / itemSize) */
     bool         normalized;
+    int          meshPerAttribute; /* > 0 for instanced attributes */
     /* Set to true after changing array contents (three.js: needsUpdate = true). */
     bool         needsUpdate;
     int          version;
@@ -197,6 +209,9 @@ float  tri_buffer_attribute_get_x(const TriBufferAttribute* attr, int index);
 float  tri_buffer_attribute_get_y(const TriBufferAttribute* attr, int index);
 float  tri_buffer_attribute_get_z(const TriBufferAttribute* attr, int index);
 void   tri_buffer_attribute_set_xyz(TriBufferAttribute* attr, int index, float x, float y, float z);
+void   tri_buffer_attribute_set_xyzw(TriBufferAttribute* attr, int index, float x, float y, float z, float w);
+/* new THREE.InstancedBufferAttribute(data, itemSize): one item per instance. */
+TriBufferAttribute* tri_instanced_buffer_attribute_new(const float* data, int count, int itemSize);
 
 #define TRI_MAX_GEOMETRY_ATTRIBUTES 8
 #define TRI_MAX_GEOMETRY_GROUPS 16
@@ -226,6 +241,19 @@ TriBufferAttribute* tri_buffer_geometry_get_attribute(const TriBufferGeometry* g
 void                tri_buffer_geometry_set_index(TriBufferGeometry* g, TriBufferAttribute* index);
 void                tri_buffer_geometry_add_group(TriBufferGeometry* g, int start, int count, int materialIndex);
 void                tri_buffer_geometry_compute_vertex_normals(TriBufferGeometry* g);
+void                tri_buffer_geometry_apply_matrix4(TriBufferGeometry* g, const TriMatrix4* m);
+TriBufferGeometry*  tri_buffer_geometry_clone(const TriBufferGeometry* g);
+/* BufferGeometryUtils.mergeGeometries(geometries, useGroups). All inputs need the same
+   attributes and must all be indexed or all non-indexed. Returns NULL on mismatch. */
+TriBufferGeometry*  tri_merge_geometries(TriBufferGeometry* const* geometries, int count, bool useGroups);
+void                tri_buffer_geometry_center(TriBufferGeometry* g);
+void                tri_buffer_geometry_scale(TriBufferGeometry* g, float x, float y, float z);
+void                tri_buffer_geometry_translate(TriBufferGeometry* g, float x, float y, float z);
+void                tri_buffer_geometry_rotate_x(TriBufferGeometry* g, float angle);
+void                tri_buffer_geometry_rotate_y(TriBufferGeometry* g, float angle);
+void                tri_buffer_geometry_rotate_z(TriBufferGeometry* g, float angle);
+/* Axis-aligned bounds of the position attribute (geometry.computeBoundingBox()). */
+void                tri_buffer_geometry_compute_bounding_box(TriBufferGeometry* g, TriVector3* min, TriVector3* max);
 /* Frees CPU data and GPU buffers (three.js: geometry.dispose()). */
 void                tri_buffer_geometry_dispose(TriBufferGeometry* g);
 
@@ -235,6 +263,131 @@ TriBufferGeometry* tri_box_geometry_new(float width, float height, float depth,
 TriBufferGeometry* tri_plane_geometry_new(float width, float height, int widthSegments, int heightSegments);
 TriBufferGeometry* tri_sphere_geometry_new(float radius, int widthSegments, int heightSegments,
                                            float phiStart, float phiLength, float thetaStart, float thetaLength);
+TriBufferGeometry* tri_torus_knot_geometry_new(float radius, float tube, int tubularSegments, int radialSegments, int p, int q);
+TriBufferGeometry* tri_torus_geometry_new(float radius, float tube, int radialSegments, int tubularSegments, float arc);
+
+/* BufferGeometryLoader: loads three.js's BufferGeometry JSON format (as written by
+   geometry.toJSON()). Returns NULL on failure. Paths are relative to the executable
+   (desktop) or the preloaded file system (web). */
+TriBufferGeometry* tri_buffer_geometry_loader_load(const char* path);
+
+/* ========================================================================== */
+/*  Textures                                                                   */
+/* ========================================================================== */
+
+typedef enum TriWrapping {
+    TRI_REPEAT_WRAPPING = 1000,
+    TRI_CLAMP_TO_EDGE_WRAPPING = 1001,
+    TRI_MIRRORED_REPEAT_WRAPPING = 1002,
+} TriWrapping;
+
+typedef enum TriTextureFilter {
+    TRI_NEAREST_FILTER = 1003,
+    TRI_NEAREST_MIPMAP_NEAREST_FILTER = 1004,
+    TRI_NEAREST_MIPMAP_LINEAR_FILTER = 1005,
+    TRI_LINEAR_FILTER = 1006,
+    TRI_LINEAR_MIPMAP_NEAREST_FILTER = 1007,
+    TRI_LINEAR_MIPMAP_LINEAR_FILTER = 1008,
+} TriTextureFilter;
+
+typedef enum TriTextureDataType {
+    TRI_UNSIGNED_BYTE_TYPE = 1009,
+    TRI_FLOAT_TYPE = 1015,
+    TRI_HALF_FLOAT_TYPE = 1016,
+} TriTextureDataType;
+
+typedef enum TriPixelFormat {
+    TRI_RED_FORMAT = 1028,
+    TRI_RG_FORMAT = 1030,
+    TRI_RGBA_FORMAT = 1023,
+    TRI_DEPTH_FORMAT = 1026,
+} TriPixelFormat;
+
+typedef enum TriMapping {
+    TRI_UV_MAPPING = 300,
+    TRI_CUBE_REFLECTION_MAPPING = 301,
+    TRI_EQUIRECTANGULAR_REFLECTION_MAPPING = 303,
+} TriMapping;
+
+typedef enum TriColorSpace {
+    TRI_NO_COLOR_SPACE = 0,
+    TRI_SRGB_COLOR_SPACE = 1,
+    TRI_LINEAR_SRGB_COLOR_SPACE = 2,
+} TriColorSpace;
+
+typedef struct TriTextureImage {
+    void* data;     /* width * height * channels elements of `type` (owned) */
+    int   width;
+    int   height;
+} TriTextureImage;
+
+typedef struct TriTexture {
+    uint32_t           _magic;
+    uint32_t           id;
+    char               name[64];
+    TriTextureImage    image;
+    TriPixelFormat     format;       /* only RGBA is stored for loaded images */
+    TriTextureDataType type;
+    TriColorSpace      colorSpace;   /* SRGB for color maps (map, emissiveMap) */
+    TriMapping         mapping;
+    TriWrapping        wrapS, wrapT;
+    TriTextureFilter   magFilter, minFilter;
+    int                anisotropy;
+    bool               generateMipmaps;
+    bool               flipY;        /* applied when the image is first uploaded */
+    bool               needsUpdate;  /* set after changing image.data */
+    int                version;
+    /* internal */
+    struct TriRenderTarget* _renderTarget; /* set when this is a render target's texture */
+    int                _depthTexture;      /* 1 when this is a render target's depth texture */
+    uint32_t           _gpuImage, _gpuView, _gpuSampler;
+    int                _gpuVersion;
+    void*              _env;               /* prefiltered environment (internal) */
+} TriTexture;
+
+/* new THREE.DataTexture(data, width, height, format, type). The data is copied;
+   pass NULL for zeros. RGBA_FORMAT with UNSIGNED_BYTE, HALF_FLOAT (uint16) or FLOAT. */
+TriTexture* tri_data_texture_new(const void* data, int width, int height, TriPixelFormat format, TriTextureDataType type);
+/* TextureLoader: PNG, JPEG, BMP, TGA, GIF (first frame). flipY = true like three.js.
+   The color space is left as NO_COLOR_SPACE: set SRGB for color maps, as three.js wants. */
+TriTexture* tri_texture_loader_load(const char* path);
+/* Same, from encoded bytes in memory (used by the glTF loader). */
+TriTexture* tri_texture_loader_load_memory(const void* bytes, size_t size);
+/* RGBELoader / HDRLoader: Radiance .hdr files, as HALF_FLOAT RGBA. */
+TriTexture* tri_rgbe_loader_load(const char* path);
+void        tri_texture_dispose(TriTexture* texture);
+
+/* Render targets (three.js WebGLRenderTarget). */
+typedef struct TriRenderTargetOptions {
+    TriTextureDataType type;      /* default UNSIGNED_BYTE */
+    TriPixelFormat     format;    /* default RGBA */
+    TriTextureFilter   minFilter, magFilter; /* default LINEAR */
+    TriWrapping        wrapS, wrapT;         /* default CLAMP_TO_EDGE */
+    bool               depthBuffer;          /* default true */
+    bool               noDepthBuffer;        /* set to turn the depth buffer off (zero-init friendly) */
+    bool               depthTexture;         /* also expose depth as a texture */
+    int                samples;              /* MSAA, default 0 */
+    int                count;                /* color attachments, default 1 (max 4) */
+} TriRenderTargetOptions;
+
+typedef struct TriRenderTarget {
+    uint32_t    _magic;
+    int         width, height;
+    TriRenderTargetOptions options;
+    TriTexture* texture;          /* textures[0] */
+    TriTexture* textures[4];
+    TriTexture* depthTexture;     /* when options.depthTexture */
+    /* scissor / viewport (three.js uses the whole target by default) */
+    struct { int x, y, z, w; } viewport;
+    /* internal */
+    uint32_t    _colorImages[4], _colorViews[4], _resolveImages[4], _resolveViews[4];
+    uint32_t    _depthImage, _depthView;
+    int         _gpuWidth, _gpuHeight;
+} TriRenderTarget;
+
+TriRenderTarget* tri_render_target_new(int width, int height, const TriRenderTargetOptions* options);
+void             tri_render_target_set_size(TriRenderTarget* target, int width, int height);
+void             tri_render_target_dispose(TriRenderTarget* target);
 
 /* ========================================================================== */
 /*  Materials                                                                  */
@@ -245,7 +398,15 @@ typedef enum TriMaterialType {
     TRI_MESH_LAMBERT_MATERIAL,
     TRI_MESH_PHONG_MATERIAL,
     TRI_MESH_NORMAL_MATERIAL,
+    TRI_MESH_STANDARD_MATERIAL,
+    TRI_SHADER_MATERIAL,
 } TriMaterialType;
+
+typedef enum TriBlending {
+    TRI_NO_BLENDING = 0,
+    TRI_NORMAL_BLENDING = 1,
+    TRI_ADDITIVE_BLENDING = 2,
+} TriBlending;
 
 typedef enum TriSide {
     TRI_FRONT_SIDE = 0,
@@ -264,20 +425,38 @@ typedef enum TriSide {
     bool            depthTest;  \
     bool            depthWrite; \
     bool            visible;    \
-    bool            needsUpdate
+    bool            needsUpdate;\
+    TriBlending     blending;   \
+    bool            colorWrite; \
+    bool            vertexColors; \
+    float           alphaTest;  \
+    bool            fog;        \
+    bool            toneMapped; \
+    bool            flatShading;\
+    bool            wireframe;  \
+    char            name[64]
 
 typedef struct TriMaterial { TRI_MATERIAL_FIELDS; } TriMaterial;
 
 typedef struct TriMeshBasicMaterial {
     TRI_MATERIAL_FIELDS;
-    TriColor color;           /* default white */
+    TriColor    color;           /* default white */
+    TriTexture* map;
+    TriTexture* aoMap;
+    float       aoMapIntensity;  /* default 1 */
 } TriMeshBasicMaterial;
 
 typedef struct TriMeshLambertMaterial {
     TRI_MATERIAL_FIELDS;
-    TriColor color;           /* default white */
-    TriColor emissive;        /* default black */
-    float    emissiveIntensity;
+    TriColor    color;           /* default white */
+    TriColor    emissive;        /* default black */
+    float       emissiveIntensity;
+    TriTexture* map;
+    TriTexture* emissiveMap;
+    TriTexture* normalMap;
+    TriVector2  normalScale;     /* default (1, 1) */
+    TriTexture* aoMap;
+    float       aoMapIntensity;
 } TriMeshLambertMaterial;
 
 typedef struct TriMeshPhongMaterial {
@@ -287,17 +466,44 @@ typedef struct TriMeshPhongMaterial {
     float    emissiveIntensity;
     TriColor specular;        /* default 0x111111 */
     float    shininess;       /* default 30 */
+    TriTexture* map;
+    TriTexture* emissiveMap;
+    TriTexture* normalMap;
+    TriVector2  normalScale;
+    TriTexture* aoMap;
+    float       aoMapIntensity;
 } TriMeshPhongMaterial;
 
 typedef struct TriMeshNormalMaterial {
     TRI_MATERIAL_FIELDS;
-    bool flatShading;
+    TriTexture* normalMap;
+    TriVector2  normalScale;
 } TriMeshNormalMaterial;
+
+typedef struct TriMeshStandardMaterial {
+    TRI_MATERIAL_FIELDS;
+    TriColor    color;            /* default white */
+    float       roughness;        /* default 1 */
+    float       metalness;        /* default 0 */
+    TriTexture* map;
+    TriTexture* roughnessMap;     /* green channel */
+    TriTexture* metalnessMap;     /* blue channel */
+    TriTexture* normalMap;
+    TriVector2  normalScale;      /* default (1, 1) */
+    TriTexture* aoMap;            /* red channel */
+    float       aoMapIntensity;   /* default 1 */
+    TriColor    emissive;         /* default black */
+    float       emissiveIntensity;
+    TriTexture* emissiveMap;
+    TriTexture* envMap;           /* overrides scene.environment */
+    float       envMapIntensity;  /* default 1 */
+} TriMeshStandardMaterial;
 
 TriMeshBasicMaterial*   tri_mesh_basic_material_new(void);
 TriMeshLambertMaterial* tri_mesh_lambert_material_new(void);
 TriMeshPhongMaterial*   tri_mesh_phong_material_new(void);
 TriMeshNormalMaterial*  tri_mesh_normal_material_new(void);
+TriMeshStandardMaterial* tri_mesh_standard_material_new(void);
 /* Works on any material (three.js: material.dispose()). */
 void                    tri_material_dispose(void* material);
 
@@ -315,7 +521,25 @@ typedef enum TriObjectType {
     TRI_AMBIENT_LIGHT,
     TRI_DIRECTIONAL_LIGHT,
     TRI_POINT_LIGHT,
+    TRI_SPOT_LIGHT,
+    TRI_HEMISPHERE_LIGHT,
+    TRI_INSTANCED_MESH,
+    TRI_SKINNED_MESH,
+    TRI_BONE,
 } TriObjectType;
+
+typedef enum TriFogType { TRI_FOG_NONE = 0, TRI_FOG_LINEAR = 1, TRI_FOG_EXP2 = 2 } TriFogType;
+
+/* three.js Fog and FogExp2 in one struct. */
+typedef struct TriFog {
+    TriFogType type;
+    TriColor   color;
+    float      near, far;   /* Fog */
+    float      density;     /* FogExp2 */
+} TriFog;
+
+TriFog tri_fog(uint32_t hex, float near, float far);       /* new THREE.Fog(color, near, far) */
+TriFog tri_fog_exp2(uint32_t hex, float density);          /* new THREE.FogExp2(color, density) */
 
 struct TriObject3D;
 
@@ -355,15 +579,31 @@ typedef struct TriGroup { TRI_OBJECT3D_FIELDS; } TriGroup;
 typedef struct TriScene {
     TRI_OBJECT3D_FIELDS;
     /* three.js: scene.background = new Color(...). Only used when hasBackground. */
-    TriColor background;
-    bool     hasBackground;
+    TriColor    background;
+    bool        hasBackground;
+    /* three.js: scene.background = texture (equirectangular or cube). Wins over the color. */
+    TriTexture* backgroundTexture;
+    float       backgroundIntensity;   /* default 1 */
+    float       backgroundBlurriness;  /* default 0 */
+    /* three.js: scene.environment. Image-based lighting for MeshStandardMaterial. */
+    TriTexture* environment;
+    float       environmentIntensity;  /* default 1 */
+    TriFog      fog;                   /* fog.type NONE = no fog */
 } TriScene;
 
-typedef struct TriMesh {
-    TRI_OBJECT3D_FIELDS;
-    TriBufferGeometry* geometry;
-    TriMaterial*       material;
-} TriMesh;
+#define TRI_MESH_FIELDS                \
+    TRI_OBJECT3D_FIELDS;               \
+    TriBufferGeometry* geometry;       \
+    TriMaterial*       material
+
+typedef struct TriMesh { TRI_MESH_FIELDS; } TriMesh;
+
+typedef struct TriInstancedMesh {
+    TRI_MESH_FIELDS;
+    int                 count;          /* instances drawn; <= the count it was created with */
+    TriBufferAttribute* instanceMatrix; /* 16 floats per instance */
+    TriBufferAttribute* instanceColor;  /* NULL until set_color_at is first called */
+} TriInstancedMesh;
 
 #define TRI_CAMERA_FIELDS                 \
     TRI_OBJECT3D_FIELDS;                  \
@@ -389,10 +629,12 @@ typedef struct TriOrthographicCamera {
     float zoom;
 } TriOrthographicCamera;
 
+struct TriLightShadow;
 #define TRI_LIGHT_FIELDS     \
     TRI_OBJECT3D_FIELDS;     \
     TriColor color;          \
-    float    intensity
+    float    intensity;      \
+    struct TriLightShadow* shadow  /* DirectionalLight and SpotLight only */
 
 typedef struct TriLight { TRI_LIGHT_FIELDS; } TriLight;
 
@@ -411,6 +653,37 @@ typedef struct TriPointLight {
     float decay;    /* default 2 */
 } TriPointLight;
 
+typedef struct TriSpotLight {
+    TRI_LIGHT_FIELDS;
+    TriObject3D* target;
+    float distance; /* default 0 (infinite) */
+    float angle;    /* default PI / 3 */
+    float penumbra; /* default 0 */
+    float decay;    /* default 2 */
+} TriSpotLight;
+
+typedef struct TriHemisphereLight {
+    TRI_LIGHT_FIELDS;
+    TriColor groundColor;
+} TriHemisphereLight;
+
+/* light.shadow (DirectionalLight and SpotLight). Set light->castShadow = true and
+   renderer->shadowMap.enabled = true, like three.js. */
+typedef struct TriLightShadow {
+    TriCamera*       camera;      /* OrthographicCamera(-5,5,5,-5,0.5,500) or PerspectiveCamera(50,1,0.5,500) */
+    TriVector2       mapSize;     /* default 512 x 512 */
+    float            bias;        /* default 0 */
+    float            normalBias;  /* default 0 */
+    float            radius;      /* default 1 */
+    float            intensity;   /* default 1 */
+    float            focus;       /* spot lights, default 1 */
+    bool             autoUpdate;  /* default true */
+    bool             needsUpdate;
+    TriMatrix4       matrix;      /* world -> shadow map, updated by the renderer */
+    TriRenderTarget* map;         /* created by the renderer; map->depthTexture holds the depth */
+} TriLightShadow;
+
+
 /* Constructors. `object` arguments below accept any of these types. */
 TriObject3D*           tri_object3d_new(void);
 TriGroup*              tri_group_new(void);
@@ -421,6 +694,15 @@ TriOrthographicCamera* tri_orthographic_camera_new(float left, float right, floa
 TriAmbientLight*       tri_ambient_light_new(uint32_t hexColor, float intensity);
 TriDirectionalLight*   tri_directional_light_new(uint32_t hexColor, float intensity);
 TriPointLight*         tri_point_light_new(uint32_t hexColor, float intensity, float distance, float decay);
+TriSpotLight*          tri_spot_light_new(uint32_t hexColor, float intensity, float distance, float angle, float penumbra, float decay);
+TriHemisphereLight*    tri_hemisphere_light_new(uint32_t skyColor, uint32_t groundColor, float intensity);
+TriInstancedMesh*      tri_instanced_mesh_new(TriBufferGeometry* geometry, void* material, int count);
+void                   tri_instanced_mesh_set_matrix_at(TriInstancedMesh* mesh, int index, const TriMatrix4* matrix);
+TriMatrix4             tri_instanced_mesh_get_matrix_at(const TriInstancedMesh* mesh, int index);
+void                   tri_instanced_mesh_set_color_at(TriInstancedMesh* mesh, int index, TriColor color);
+TriColor               tri_instanced_mesh_get_color_at(const TriInstancedMesh* mesh, int index);
+/* object.applyMatrix4(m): multiplies the object's local transform by m. */
+void                   tri_object3d_apply_matrix4(void* object, const TriMatrix4* m);
 
 /* Frees the object (and, recursively, its children). Geometry and materials are not freed. */
 void tri_object3d_free(void* object);
@@ -453,12 +735,41 @@ void tri_camera_update_projection_matrix(void* camera);
 /*  Renderer and window                                                        */
 /* ========================================================================== */
 
-typedef struct TriRenderer TriRenderer;
+typedef enum TriToneMapping {
+    TRI_NO_TONE_MAPPING = 0,
+    TRI_LINEAR_TONE_MAPPING = 1,
+    TRI_REINHARD_TONE_MAPPING = 2,
+    TRI_CINEON_TONE_MAPPING = 3,
+    TRI_ACES_FILMIC_TONE_MAPPING = 4,
+    TRI_AGX_TONE_MAPPING = 6,
+    TRI_NEUTRAL_TONE_MAPPING = 7,
+} TriToneMapping;
+
+typedef enum TriShadowMapType {
+    TRI_BASIC_SHADOW_MAP = 0,
+    TRI_PCF_SHADOW_MAP = 1,
+    TRI_PCF_SOFT_SHADOW_MAP = 2, /* deprecated in three.js; treated as PCF */
+} TriShadowMapType;
 
 typedef struct TriRendererParameters {
     bool antialias;  /* default false, like three.js */
     bool alpha;      /* reserved */
 } TriRendererParameters;
+
+/* WebGLRenderer. Fields mirror three.js and may be set directly. */
+typedef struct TriRenderer {
+    TriToneMapping toneMapping;          /* default NO_TONE_MAPPING */
+    float          toneMappingExposure;  /* default 1 */
+    TriColorSpace  outputColorSpace;     /* default SRGB_COLOR_SPACE */
+    bool           autoClear;            /* default true */
+    struct {
+        bool             enabled;        /* default false */
+        TriShadowMapType type;           /* default PCF_SHADOW_MAP */
+        bool             autoUpdate;     /* default true */
+        bool             needsUpdate;
+    } shadowMap;
+    struct TriRendererInternal* _internal;
+} TriRenderer;
 
 /* Animation loop callback. `time` is in milliseconds, like requestAnimationFrame. */
 typedef void (*TriAnimationCallback)(double time, void* user);
@@ -475,6 +786,13 @@ float tri_renderer_get_pixel_ratio(TriRenderer* renderer);
 void  tri_renderer_set_clear_color(TriRenderer* renderer, uint32_t hexColor, float alpha);
 void  tri_renderer_set_title(TriRenderer* renderer, const char* title); /* window title (desktop) */
 void  tri_renderer_render(TriRenderer* renderer, void* scene, void* camera);
+/* renderer.setRenderTarget(target): NULL renders to the screen. */
+void  tri_renderer_set_render_target(TriRenderer* renderer, TriRenderTarget* target);
+TriRenderTarget* tri_renderer_get_render_target(TriRenderer* renderer);
+void  tri_renderer_clear(TriRenderer* renderer);
+void  tri_renderer_set_viewport(TriRenderer* renderer, int x, int y, int width, int height);
+void  tri_renderer_set_scissor(TriRenderer* renderer, int x, int y, int width, int height);
+void  tri_renderer_set_scissor_test(TriRenderer* renderer, bool enabled);
 /* Starts the main loop. On desktop this blocks until the window is closed. On the web it
    returns immediately and the loop keeps running, so do not put code after it. Passing NULL
    is allowed but does not stop the loop. */
@@ -499,6 +817,64 @@ float tri_window_device_pixel_ratio(void);
 void  tri_window_add_resize_listener(TriEventCallback callback, void* user);
 /* Quit the app (desktop). */
 void  tri_window_close(void);
+
+/* Input events, delivered in CSS pixels like DOM events. */
+typedef enum TriEventType {
+    TRI_EVENT_POINTER_DOWN = 1,
+    TRI_EVENT_POINTER_MOVE,
+    TRI_EVENT_POINTER_UP,
+    TRI_EVENT_WHEEL,
+    TRI_EVENT_KEY_DOWN,
+    TRI_EVENT_KEY_UP,
+} TriEventType;
+
+typedef struct TriEvent {
+    TriEventType type;
+    float clientX, clientY;   /* pointer position */
+    float movementX, movementY;
+    int   button;             /* 0 left, 1 middle, 2 right */
+    int   buttons;            /* bitmask: 1 left, 2 right, 4 middle */
+    float deltaY;             /* wheel, in pixels (positive = scroll down) */
+    int   pointerId;          /* touches use their identifier; the mouse is 0 */
+    int   keyCode;            /* key events: sokol/GLFW-style key code (ASCII for letters/digits) */
+    bool  ctrlKey, shiftKey, altKey, metaKey;
+} TriEvent;
+
+typedef void (*TriInputCallback)(const TriEvent* event, void* user);
+/* domElement.addEventListener(...) for all pointer, wheel and key events. */
+void tri_window_add_event_listener(TriInputCallback callback, void* user);
+
+/* ========================================================================== */
+/*  Addons: OrbitControls, Stats                                               */
+/* ========================================================================== */
+
+typedef struct TriOrbitControls {
+    TriCamera* object;
+    TriVector3 target;
+    bool  enabled;
+    float minDistance, maxDistance;            /* default 0, Infinity */
+    float minZoom, maxZoom;
+    float minPolarAngle, maxPolarAngle;        /* default 0, PI */
+    float minAzimuthAngle, maxAzimuthAngle;    /* default -Infinity, Infinity */
+    bool  enableDamping;   float dampingFactor; /* default false, 0.05 */
+    bool  enableZoom;      float zoomSpeed;     /* default true, 1 */
+    bool  enableRotate;    float rotateSpeed;   /* default true, 1 */
+    bool  enablePan;       float panSpeed;      /* default true, 1 */
+    bool  screenSpacePanning;                   /* default true */
+    bool  autoRotate;      float autoRotateSpeed; /* default false, 2 (30 s per orbit at 60 fps) */
+    struct TriOrbitControlsState* _state;
+} TriOrbitControls;
+
+/* new OrbitControls(camera, renderer.domElement). Listens to window events. */
+TriOrbitControls* tri_orbit_controls_new(void* camera);
+/* controls.update(deltaSeconds). Pass 0 for three.js's default frame-based auto-rotate. */
+bool tri_orbit_controls_update(TriOrbitControls* controls, float delta);
+void tri_orbit_controls_dispose(TriOrbitControls* controls);
+
+/* Stats (stats.js): shows FPS in the page (web) or the window title (desktop). */
+typedef struct TriStats TriStats;
+TriStats* tri_stats_new(void);
+void      tri_stats_update(TriStats* stats);
 
 
 #ifdef __cplusplus

@@ -4,11 +4,24 @@
 
 https://github.com/floooh/sokol, zlib/libpng license. The full text is in [third_party/sokol/LICENSE](third_party/sokol/LICENSE).
 
+## stb_image (vendored in third_party/stb)
+
+https://github.com/nothings/stb, by Sean Barrett. Public domain (Unlicense) or MIT, at your choice;
+the license text is at the end of [third_party/stb/stb_image.h](third_party/stb/stb_image.h).
+
+## Example assets (assets/)
+
+Copied from three.js's `examples/` folder (r187), at the same paths, and covered by the three.js
+license below unless noted otherwise:
+
+- `models/json/suzanne_buffergeometry.json`: Suzanne, the Blender monkey, as exported in the three.js repository.
+
 ## three.js
 
 https://github.com/mrdoob/three.js. trident mirrors the three.js API, and adapts parts of its
 implementation: the math library (src/tri_math.c), the geometry generators (src/tri_geometry.c),
-and lighting / color-space shader functions from ShaderChunk (src/shaders/tri_shaders.glsl).
+and lighting / color-space shader functions from ShaderChunk (src/shaders/tri_shaders.glsl), the
+DFG lookup table (src/tri_dfg_lut.h) and OrbitControls (src/tri_controls.c).
 
 ```
 The MIT License

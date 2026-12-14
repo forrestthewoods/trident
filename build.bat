@@ -27,4 +27,6 @@ for /d %%d in (examples\*) do (
     echo building %%~nxd
     cl %CFLAGS% %%d\main.c %OUT%\trident.lib /Fo%OUT%\obj\%%~nxd_main.obj /Fe%OUT%\%%~nxd.exe /link %LIBS% || exit /b 1
 )
+rem examples open assets relative to the executable (see src\tri_file.c)
+xcopy /E /I /Q /Y assets %OUT%\assets >nul
 echo done: %OUT%\

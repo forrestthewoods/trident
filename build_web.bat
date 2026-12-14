@@ -28,6 +28,11 @@ call emar rcs %OUT%\libtrident.a %OBJS% || exit /b 1
 
 for /d %%d in (examples\*) do (
     echo building %%~nxd
-    call emcc %CFLAGS% %%d\main.c %OUT%\libtrident.a %LDFLAGS% -o %OUT%\%%~nxd.html || exit /b 1
+    rem assets listed in examples\<name>\assets.txt are embedded at the same relative path
+    set ASSETS=
+    if exist %%d\assets.txt (
+        for /f "usebackq delims=" %%a in ("%%d\assets.txt") do set ASSETS=!ASSETS! --embed-file assets/%%a@%%a
+    )
+    call emcc %CFLAGS% %%d\main.c %OUT%\libtrident.a %LDFLAGS% !ASSETS! -o %OUT%\%%~nxd.html || exit /b 1
 )
 echo done: %OUT%\

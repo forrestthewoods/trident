@@ -1,38 +1,95 @@
 /* tri_renderer.c -- the renderer (three.js WebGLRenderer equivalent).
-   sokol_gfx is an implementation detail and never appears in the public API. */
+   sokol_gfx is an implementation detail and never appears in the public API.
+
+   Overview
+   - One precompiled program per (material type x vertex variant), see shaders/tri_shaders.glsl.
+     Optional features are uniform switches, so there is no runtime shader compilation.
+   - GPU objects (buffers, images, views, samplers) are created lazily from the CPU-side
+     objects and refreshed when their `needsUpdate` flag bumps the version.
+   - Passes: sokol passes can't nest, so the renderer keeps track of the open pass and
+     switches between the screen, render targets and shadow maps as three.js code
+     calls render() / setRenderTarget() / clear(). */
 #include "tri_internal.h"
 #include "tri_sokol_config.h"
 #include "sokol_gfx.h"
 #include "sokol_app.h"
 #include "sokol_glue.h"
 #include "shaders/tri_shaders.glsl.h"
+#include "tri_dfg_lut.h"
 
-enum { TRI_PROG_BASIC, TRI_PROG_LAMBERT, TRI_PROG_PHONG, TRI_PROG_NORMAL, TRI_PROG_COUNT };
+/* -------------------------------------------------------------------------- */
+/* Constants and state                                                         */
+/* -------------------------------------------------------------------------- */
 
-#define TRI_MAX_PIPELINES 128
+enum { TRI_KIND_BASIC, TRI_KIND_LAMBERT, TRI_KIND_PHONG, TRI_KIND_STANDARD, TRI_KIND_NORMAL, TRI_KIND_DEPTH, TRI_KIND_COUNT };
+enum { TRI_VARIANT_STD, TRI_VARIANT_INST, TRI_VARIANT_SKIN, TRI_VARIANT_COUNT };
+#define TRI_PROGRAM_COUNT (TRI_KIND_COUNT * TRI_VARIANT_COUNT)
+#define TRI_PROGRAM_BACKGROUND TRI_PROGRAM_COUNT
+
+#define TRI_MAX_PIPELINES 256
+#define TRI_MAX_SAMPLERS 32
 #define TRI_MAX_DIR_LIGHTS 4
 #define TRI_MAX_POINT_LIGHTS 4
+#define TRI_MAX_SPOT_LIGHTS 4
+#define TRI_MAX_SHADOWS 2
+
+typedef const sg_shader_desc* (*TriShaderDescFn)(sg_backend);
+
+static const TriShaderDescFn tri__shader_descs[TRI_KIND_COUNT][TRI_VARIANT_COUNT] = {
+    { basic_std_shader_desc, basic_inst_shader_desc, basic_skin_shader_desc },
+    { lambert_std_shader_desc, lambert_inst_shader_desc, lambert_skin_shader_desc },
+    { phong_std_shader_desc, phong_inst_shader_desc, phong_skin_shader_desc },
+    { standard_std_shader_desc, standard_inst_shader_desc, standard_skin_shader_desc },
+    { normal_std_shader_desc, normal_inst_shader_desc, normal_skin_shader_desc },
+    { depth_std_shader_desc, depth_inst_shader_desc, depth_skin_shader_desc },
+};
+
+typedef struct TriProgram {
+    sg_shader shader;
+    const sg_shader_desc* desc;
+} TriProgram;
+
+/* Everything that selects a sokol pipeline object. Zero-initialised before filling,
+   so it can be compared with memcmp. */
+typedef struct TriPipelineKey {
+    uint8_t program;
+    uint8_t cull;          /* sg_cull_mode */
+    uint8_t blending;      /* 0 none, 1 normal, 2 additive */
+    uint8_t depthCompare;  /* sg_compare_func */
+    uint8_t depthWrite;
+    uint8_t colorWrite;
+    uint8_t indexType;     /* sg_index_type */
+    uint8_t colorItemSize; /* 3 or 4 */
+    uint8_t colorFormat;   /* sg_pixel_format of the pass (NONE for depth-only) */
+    uint8_t depthFormat;
+    uint8_t sampleCount;
+    uint8_t colorCount;
+} TriPipelineKey;
 
 typedef struct TriRenderItem {
     TriMesh*     mesh;
     TriMaterial* material;
-    int          program;
+    int          kind;
     float        z;
     int          renderOrder;
-    int          order; /* insertion order, keeps sorting stable */
+    int          order;
 } TriRenderItem;
 
-typedef struct TriLightState {
-    float ambient[3];
-    int   dirCount, pointCount;
-    float dirDirection[TRI_MAX_DIR_LIGHTS][4];
-    float dirColor[TRI_MAX_DIR_LIGHTS][4];
-    float pointPosition[TRI_MAX_POINT_LIGHTS][4];
-    float pointColor[TRI_MAX_POINT_LIGHTS][4];
-    float pointParams[TRI_MAX_POINT_LIGHTS][4];
-} TriLightState;
+typedef struct TriShadowLight {
+    TriLight*       light;
+    TriLightShadow* shadow;
+} TriShadowLight;
 
-struct TriRenderer {
+typedef struct TriPassInfo {
+    sg_pixel_format colorFormat;
+    sg_pixel_format depthFormat;
+    int             sampleCount;
+    int             colorCount;
+    int             width, height;
+    bool            isScreen;
+} TriPassInfo;
+
+typedef struct TriRendererInternal {
     TriRendererParameters params;
     int      width, height;
     float    pixelRatio;
@@ -43,25 +100,49 @@ struct TriRenderer {
     TriAnimationCallback loop;
     void*                loopUser;
 
-    bool        gfxReady;
-    sg_shader   shaders[TRI_PROG_COUNT];
-    struct { uint32_t key; sg_pipeline pipeline; } pipelines[TRI_MAX_PIPELINES];
-    int         pipelineCount;
-    sg_buffer   zeroBuffer;
-    size_t      zeroBufferSize;
-    bool        passOpen;
+    bool       gfxReady;
+    TriProgram programs[TRI_PROGRAM_COUNT + 1];
+    int        programCount;
+    struct { TriPipelineKey key; sg_pipeline pipeline; } pipelines[TRI_MAX_PIPELINES];
+    int        pipelineCount;
+    struct { uint32_t key; sg_sampler sampler; } samplers[TRI_MAX_SAMPLERS];
+    int        samplerCount;
 
+    sg_buffer  zeroBuffer;
+    size_t     zeroBufferSize;
+    sg_buffer  fullscreenBuffer;
+
+    /* fallback resources for unused bind slots */
+    sg_image   whiteImage, cubeImage, depthImage, dfgImage, boneImage;
+    sg_view    whiteView, cubeView, depthView, dfgView, boneView;
+    sg_sampler linearSampler, nearestSampler, shadowSampler;
+
+    /* pass state */
+    TriRenderTarget* currentTarget;  /* setRenderTarget */
+    int              openPass;       /* 0 none, 1 screen, 2 target */
+    TriRenderTarget* openTarget;
+    TriPassInfo      pass;
+    bool             screenPassDone; /* a swapchain pass happened this frame */
+    bool             viewportSet, scissorSet, scissorTest;
+    int              viewport[4], scissor[4];
+
+    /* per-render state */
     TriRenderItem* opaque;
     int            opaqueCount, opaqueCap;
     TriRenderItem* transparent;
     int            transparentCount, transparentCap;
-    TriLightState  lights;
     int            itemOrder;
+    TriShadowLight shadowLights[TRI_MAX_SHADOWS];
+    int            shadowCount;
+    fs_lights_t    lights;          /* with shadows */
+    fs_lights_t    lightsNoShadow;  /* for meshes with receiveShadow = false */
+    int            dirCount, pointCount, spotCount;
 
     TriRenderInfo info;
-};
+} TriRendererInternal;
 
 static TriRenderer* tri__renderer; /* only one renderer is supported */
+#define TRI_R(r) ((r)->_internal)
 
 /* -------------------------------------------------------------------------- */
 /* Creation and settings                                                       */
@@ -73,21 +154,31 @@ TriRenderer* tri_renderer_new(const TriRendererParameters* params) {
         return tri__renderer;
     }
     TriRenderer* r = (TriRenderer*)tri__alloc(sizeof(TriRenderer));
-    if (params) r->params = *params;
-    r->width = 1280;
-    r->height = 720;
-    r->pixelRatio = 1;
-    r->clearColor = tri_color_rgb(0, 0, 0);
-    r->clearAlpha = 1; /* opaque canvas */
-    snprintf(r->title, sizeof(r->title), "trident");
+    TriRendererInternal* in = (TriRendererInternal*)tri__alloc(sizeof(TriRendererInternal));
+    r->_internal = in;
+    r->toneMapping = TRI_NO_TONE_MAPPING;
+    r->toneMappingExposure = 1;
+    r->outputColorSpace = TRI_SRGB_COLOR_SPACE;
+    r->autoClear = true;
+    r->shadowMap.enabled = false;
+    r->shadowMap.type = TRI_PCF_SHADOW_MAP;
+    r->shadowMap.autoUpdate = true;
+    r->shadowMap.needsUpdate = false;
+    if (params) in->params = *params;
+    in->width = 1280;
+    in->height = 720;
+    in->pixelRatio = 1;
+    in->clearColor = tri_color_rgb(0, 0, 0);
+    in->clearAlpha = 1; /* opaque canvas */
+    snprintf(in->title, sizeof(in->title), "trident");
     tri__renderer = r;
     return r;
 }
 
 void tri_renderer_set_size(TriRenderer* r, int width, int height) {
     if (tri__app_running()) return; /* the window/canvas owns its size once running */
-    r->width = width;
-    r->height = height;
+    TRI_R(r)->width = width;
+    TRI_R(r)->height = height;
 }
 
 void tri_renderer_get_size(TriRenderer* r, int* width, int* height) {
@@ -95,41 +186,167 @@ void tri_renderer_get_size(TriRenderer* r, int* width, int* height) {
         if (width) *width = tri_window_inner_width();
         if (height) *height = tri_window_inner_height();
     } else {
-        if (width) *width = r->width;
-        if (height) *height = r->height;
+        if (width) *width = TRI_R(r)->width;
+        if (height) *height = TRI_R(r)->height;
     }
 }
 
-void tri_renderer_set_pixel_ratio(TriRenderer* r, float ratio) { r->pixelRatio = ratio; }
-float tri_renderer_get_pixel_ratio(TriRenderer* r) { return tri__app_running() ? sapp_dpi_scale() : r->pixelRatio; }
+void tri_renderer_set_pixel_ratio(TriRenderer* r, float ratio) { TRI_R(r)->pixelRatio = ratio; }
+float tri_renderer_get_pixel_ratio(TriRenderer* r) { return tri__app_running() ? sapp_dpi_scale() : TRI_R(r)->pixelRatio; }
 
 void tri_renderer_set_clear_color(TriRenderer* r, uint32_t hex, float alpha) {
-    r->clearColor = tri_color_hex(hex);
-    r->clearAlpha = alpha;
+    TRI_R(r)->clearColor = tri_color_hex(hex);
+    TRI_R(r)->clearAlpha = alpha;
 }
 
 void tri_renderer_set_title(TriRenderer* r, const char* title) {
-    snprintf(r->title, sizeof(r->title), "%s", title ? title : "");
+    snprintf(TRI_R(r)->title, sizeof(TRI_R(r)->title), "%s", title ? title : "");
 }
 
-TriRenderInfo tri_renderer_info(TriRenderer* r) { return r->info; }
+TriRenderInfo tri_renderer_info(TriRenderer* r) { return TRI_R(r)->info; }
+
+void tri_renderer_set_render_target(TriRenderer* r, TriRenderTarget* target) {
+    TRI_R(r)->currentTarget = target;
+    TRI_R(r)->viewportSet = false; /* three.js resets the viewport to the target's */
+    TRI_R(r)->scissorSet = false;
+}
+
+TriRenderTarget* tri_renderer_get_render_target(TriRenderer* r) { return TRI_R(r)->currentTarget; }
+
+void tri_renderer_set_viewport(TriRenderer* r, int x, int y, int width, int height) {
+    TriRendererInternal* in = TRI_R(r);
+    in->viewportSet = true;
+    in->viewport[0] = x; in->viewport[1] = y; in->viewport[2] = width; in->viewport[3] = height;
+}
+
+void tri_renderer_set_scissor(TriRenderer* r, int x, int y, int width, int height) {
+    TriRendererInternal* in = TRI_R(r);
+    in->scissorSet = true;
+    in->scissor[0] = x; in->scissor[1] = y; in->scissor[2] = width; in->scissor[3] = height;
+}
+
+void tri_renderer_set_scissor_test(TriRenderer* r, bool enabled) { TRI_R(r)->scissorTest = enabled; }
 
 /* -------------------------------------------------------------------------- */
-/* GPU resources                                                               */
+/* Programs, samplers, fallback resources                                      */
 /* -------------------------------------------------------------------------- */
+
+static TriProgram* tri__program(TriRendererInternal* in, int index) {
+    TriProgram* p = &in->programs[index];
+    if (!p->shader.id) {
+        sg_backend backend = sg_query_backend();
+        if (index == TRI_PROGRAM_BACKGROUND) p->desc = background_shader_desc(backend);
+        else p->desc = tri__shader_descs[index / TRI_VARIANT_COUNT][index % TRI_VARIANT_COUNT](backend);
+        p->shader = sg_make_shader(p->desc);
+        in->programCount++;
+    }
+    return p;
+}
+
+static sg_filter tri__sg_filter(TriTextureFilter f) {
+    switch (f) {
+    case TRI_NEAREST_FILTER:
+    case TRI_NEAREST_MIPMAP_NEAREST_FILTER:
+    case TRI_NEAREST_MIPMAP_LINEAR_FILTER: return SG_FILTER_NEAREST;
+    default: return SG_FILTER_LINEAR;
+    }
+}
+
+static bool tri__is_mipmap_filter(TriTextureFilter f) {
+    return f == TRI_NEAREST_MIPMAP_NEAREST_FILTER || f == TRI_NEAREST_MIPMAP_LINEAR_FILTER ||
+           f == TRI_LINEAR_MIPMAP_NEAREST_FILTER || f == TRI_LINEAR_MIPMAP_LINEAR_FILTER;
+}
+
+static sg_wrap tri__sg_wrap(TriWrapping w) {
+    switch (w) {
+    case TRI_REPEAT_WRAPPING: return SG_WRAP_REPEAT;
+    case TRI_MIRRORED_REPEAT_WRAPPING: return SG_WRAP_MIRRORED_REPEAT;
+    default: return SG_WRAP_CLAMP_TO_EDGE;
+    }
+}
+
+/* key: min(4) mag(4) wrapS(4) wrapT(4) aniso(8) mips(1) compare(1) */
+static sg_sampler tri__sampler(TriRendererInternal* in, TriTextureFilter minF, TriTextureFilter magF,
+                               TriWrapping ws, TriWrapping wt, int anisotropy, bool mips) {
+    uint32_t key = (uint32_t)(minF - 1000) | ((uint32_t)(magF - 1000) << 4) | ((uint32_t)(ws - 1000) << 8) |
+                   ((uint32_t)(wt - 1000) << 12) | ((uint32_t)(anisotropy & 0xff) << 16) | ((mips ? 1u : 0u) << 24);
+    for (int i = 0; i < in->samplerCount; i++)
+        if (in->samplers[i].key == key) return in->samplers[i].sampler;
+    sg_sampler_desc d = { 0 };
+    d.min_filter = tri__sg_filter(minF);
+    d.mag_filter = tri__sg_filter(magF);
+    if (mips && tri__is_mipmap_filter(minF)) {
+        d.mipmap_filter = (minF == TRI_NEAREST_MIPMAP_NEAREST_FILTER || minF == TRI_LINEAR_MIPMAP_NEAREST_FILTER) ? SG_FILTER_NEAREST : SG_FILTER_LINEAR;
+    } else {
+        d.mipmap_filter = SG_FILTER_NEAREST;
+        d.max_lod = 0.25f; /* no mipmaps: stay on level 0 */
+    }
+    d.wrap_u = tri__sg_wrap(ws);
+    d.wrap_v = tri__sg_wrap(wt);
+    d.wrap_w = SG_WRAP_CLAMP_TO_EDGE;
+    d.max_anisotropy = (uint32_t)(anisotropy > 1 ? anisotropy : 1);
+    if (d.max_anisotropy > 1 && (d.min_filter != SG_FILTER_LINEAR || d.mag_filter != SG_FILTER_LINEAR || d.mipmap_filter != SG_FILTER_LINEAR))
+        d.max_anisotropy = 1;
+    d.label = "trident-sampler";
+    sg_sampler s = sg_make_sampler(&d);
+    if (in->samplerCount < TRI_MAX_SAMPLERS) {
+        in->samplers[in->samplerCount].key = key;
+        in->samplers[in->samplerCount].sampler = s;
+        in->samplerCount++;
+    }
+    return s;
+}
+
+static sg_view tri__make_texture_view(sg_image img) {
+    sg_view_desc d = { 0 };
+    d.texture.image = img;
+    return sg_make_view(&d);
+}
 
 static void tri__gfx_init(void) {
-    TriRenderer* r = tri__renderer;
-    sg_backend backend = sg_query_backend();
-    r->shaders[TRI_PROG_BASIC] = sg_make_shader(basic_shader_desc(backend));
-    r->shaders[TRI_PROG_LAMBERT] = sg_make_shader(lambert_shader_desc(backend));
-    r->shaders[TRI_PROG_PHONG] = sg_make_shader(phong_shader_desc(backend));
-    r->shaders[TRI_PROG_NORMAL] = sg_make_shader(normal_shader_desc(backend));
-    r->gfxReady = true;
+    TriRendererInternal* in = TRI_R(tri__renderer);
+
+    /* fallbacks */
+    uint32_t white = 0xffffffffu;
+    in->whiteImage = sg_make_image(&(sg_image_desc){ .width = 1, .height = 1, .pixel_format = SG_PIXELFORMAT_RGBA8,
+                                                     .data = { &white, 4 }, .label = "trident-white" });
+    in->whiteView = tri__make_texture_view(in->whiteImage);
+    uint32_t black6[6] = { 0 };
+    in->cubeImage = sg_make_image(&(sg_image_desc){ .type = SG_IMAGETYPE_CUBE, .width = 1, .height = 1, .num_slices = 6,
+                                                    .pixel_format = SG_PIXELFORMAT_RGBA8, .data = { black6, sizeof(black6) },
+                                                    .label = "trident-cube" });
+    in->cubeView = tri__make_texture_view(in->cubeImage);
+    in->depthImage = sg_make_image(&(sg_image_desc){ .usage.depth_stencil_attachment = true, .width = 1, .height = 1,
+                                                     .pixel_format = SG_PIXELFORMAT_DEPTH, .sample_count = 1,
+                                                     .label = "trident-depth-fallback" });
+    in->depthView = tri__make_texture_view(in->depthImage);
+    float bone[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+    in->boneImage = sg_make_image(&(sg_image_desc){ .width = 4, .height = 1, .pixel_format = SG_PIXELFORMAT_RGBA32F,
+                                                    .data = { bone, sizeof(bone) }, .label = "trident-bones" });
+    in->boneView = tri__make_texture_view(in->boneImage);
+    in->dfgImage = sg_make_image(&(sg_image_desc){ .width = 16, .height = 16, .pixel_format = SG_PIXELFORMAT_RG16F,
+                                                   .data = { tri__dfg_lut, sizeof(tri__dfg_lut) }, .label = "trident-dfg-lut" });
+    in->dfgView = tri__make_texture_view(in->dfgImage);
+
+    in->linearSampler = tri__sampler(in, TRI_LINEAR_FILTER, TRI_LINEAR_FILTER, TRI_CLAMP_TO_EDGE_WRAPPING, TRI_CLAMP_TO_EDGE_WRAPPING, 1, false);
+    in->nearestSampler = tri__sampler(in, TRI_NEAREST_FILTER, TRI_NEAREST_FILTER, TRI_CLAMP_TO_EDGE_WRAPPING, TRI_CLAMP_TO_EDGE_WRAPPING, 1, false);
+    in->shadowSampler = sg_make_sampler(&(sg_sampler_desc){
+        .min_filter = SG_FILTER_LINEAR, .mag_filter = SG_FILTER_LINEAR,
+        .wrap_u = SG_WRAP_CLAMP_TO_EDGE, .wrap_v = SG_WRAP_CLAMP_TO_EDGE,
+        .compare = SG_COMPAREFUNC_LESS_EQUAL, .label = "trident-shadow-sampler" });
+
+    /* fullscreen triangle for backgrounds */
+    float tri[9] = { -1, -1, 0, 3, -1, 0, -1, 3, 0 };
+    in->fullscreenBuffer = sg_make_buffer(&(sg_buffer_desc){ .data = SG_RANGE(tri), .label = "trident-fullscreen" });
+    in->gfxReady = true;
 }
 
+/* -------------------------------------------------------------------------- */
+/* Buffers                                                                     */
+/* -------------------------------------------------------------------------- */
+
 void tri__renderer_release_attribute(TriBufferAttribute* attr) {
-    if (attr && attr->_gpuBuffer && tri__renderer && tri__renderer->gfxReady) {
+    if (attr && attr->_gpuBuffer && tri__renderer && TRI_R(tri__renderer)->gfxReady) {
         sg_destroy_buffer((sg_buffer){ attr->_gpuBuffer });
     }
     if (attr) attr->_gpuBuffer = 0;
@@ -141,7 +358,7 @@ static size_t tri__attr_bytes(const TriBufferAttribute* a) {
 }
 
 /* Creates or refreshes the GPU copy of an attribute. Buffers are immutable;
-   an update re-creates the buffer (fine for now, streaming comes later). */
+   an update re-creates the buffer. */
 static sg_buffer tri__upload_attribute(TriBufferAttribute* a, bool isIndex) {
     if (a->needsUpdate) {
         a->version++;
@@ -154,7 +371,7 @@ static sg_buffer tri__upload_attribute(TriBufferAttribute* a, bool isIndex) {
     desc.usage.vertex_buffer = !isIndex;
     desc.usage.index_buffer = isIndex;
     desc.data.ptr = a->array;
-    desc.data.size = bytes;
+    desc.data.size = bytes > 0 ? bytes : 4;
     desc.label = isIndex ? "trident-index" : "trident-attribute";
     sg_buffer buf = sg_make_buffer(&desc);
     a->_gpuBuffer = buf.id;
@@ -164,73 +381,458 @@ static sg_buffer tri__upload_attribute(TriBufferAttribute* a, bool isIndex) {
 }
 
 /* A buffer of zeros, bound in place of missing vertex attributes. */
-static sg_buffer tri__zero_buffer(TriRenderer* r, size_t bytes) {
-    if (r->zeroBuffer.id && r->zeroBufferSize >= bytes) return r->zeroBuffer;
-    if (r->zeroBuffer.id) sg_destroy_buffer(r->zeroBuffer);
+static sg_buffer tri__zero_buffer(TriRendererInternal* in, size_t bytes) {
+    if (in->zeroBuffer.id && in->zeroBufferSize >= bytes) return in->zeroBuffer;
+    if (in->zeroBuffer.id) sg_destroy_buffer(in->zeroBuffer);
     size_t size = 4096;
     while (size < bytes) size *= 2;
     void* zeros = tri__alloc(size);
-    r->zeroBuffer = sg_make_buffer(&(sg_buffer_desc){ .data = { zeros, size }, .label = "trident-zeros" });
-    r->zeroBufferSize = size;
+    in->zeroBuffer = sg_make_buffer(&(sg_buffer_desc){ .data = { zeros, size }, .label = "trident-zeros" });
+    in->zeroBufferSize = size;
     tri__free(zeros);
-    return r->zeroBuffer;
+    return in->zeroBuffer;
 }
 
-static int tri__program_for(const TriMaterial* m) {
-    switch (m->materialType) {
-    case TRI_MESH_LAMBERT_MATERIAL: return TRI_PROG_LAMBERT;
-    case TRI_MESH_PHONG_MATERIAL: return TRI_PROG_PHONG;
-    case TRI_MESH_NORMAL_MATERIAL: return TRI_PROG_NORMAL;
-    case TRI_MESH_BASIC_MATERIAL:
-    default: return TRI_PROG_BASIC;
+/* -------------------------------------------------------------------------- */
+/* Textures                                                                    */
+/* -------------------------------------------------------------------------- */
+
+static sg_pixel_format tri__texture_pixel_format(const TriTexture* t) {
+    int ch = tri__texture_channels(t->format);
+    switch (t->type) {
+    case TRI_FLOAT_TYPE:
+        return ch == 1 ? SG_PIXELFORMAT_R32F : (ch == 2 ? SG_PIXELFORMAT_RG32F : SG_PIXELFORMAT_RGBA32F);
+    case TRI_HALF_FLOAT_TYPE:
+        return ch == 1 ? SG_PIXELFORMAT_R16F : (ch == 2 ? SG_PIXELFORMAT_RG16F : SG_PIXELFORMAT_RGBA16F);
+    default:
+        if (ch == 1) return SG_PIXELFORMAT_R8;
+        if (ch == 2) return SG_PIXELFORMAT_RG8;
+        return t->colorSpace == TRI_SRGB_COLOR_SPACE ? SG_PIXELFORMAT_SRGB8A8 : SG_PIXELFORMAT_RGBA8;
     }
 }
 
-static sg_pipeline tri__get_pipeline(TriRenderer* r, int program, const TriMaterial* m, sg_index_type indexType) {
-    uint32_t key = (uint32_t)program | ((uint32_t)m->side << 4) | ((uint32_t)(m->transparent ? 1 : 0) << 6) |
-                   ((uint32_t)(m->depthTest ? 1 : 0) << 7) | ((uint32_t)(m->depthWrite ? 1 : 0) << 8) |
-                   ((uint32_t)indexType << 9);
-    for (int i = 0; i < r->pipelineCount; i++)
-        if (r->pipelines[i].key == key) return r->pipelines[i].pipeline;
+static float tri__srgb_lut[256];
+static bool tri__srgb_lut_ready;
 
+/* Next mip level, 2x2 box filter (with edge clamping for odd sizes). */
+static void* tri__downsample(const TriTexture* t, const void* src, int w, int h, int nw, int nh, bool srgb) {
+    int ch = tri__texture_channels(t->format);
+    size_t texel = tri__texel_size(t);
+    void* dst = tri__alloc(texel * (size_t)nw * (size_t)nh);
+    if (srgb && !tri__srgb_lut_ready) {
+        for (int i = 0; i < 256; i++) tri__srgb_lut[i] = tri_srgb_to_linear((float)i / 255.0f);
+        tri__srgb_lut_ready = true;
+    }
+    for (int y = 0; y < nh; y++) {
+        int y0 = y * 2 < h ? y * 2 : h - 1, y1 = y * 2 + 1 < h ? y * 2 + 1 : h - 1;
+        for (int x = 0; x < nw; x++) {
+            int x0 = x * 2 < w ? x * 2 : w - 1, x1 = x * 2 + 1 < w ? x * 2 + 1 : w - 1;
+            size_t idx[4] = { (size_t)y0 * (size_t)w + (size_t)x0, (size_t)y0 * (size_t)w + (size_t)x1,
+                              (size_t)y1 * (size_t)w + (size_t)x0, (size_t)y1 * (size_t)w + (size_t)x1 };
+            size_t o = (size_t)y * (size_t)nw + (size_t)x;
+            for (int c = 0; c < ch; c++) {
+                float sum = 0;
+                for (int k = 0; k < 4; k++) {
+                    size_t i = idx[k] * (size_t)ch + (size_t)c;
+                    if (t->type == TRI_FLOAT_TYPE) sum += ((const float*)src)[i];
+                    else if (t->type == TRI_HALF_FLOAT_TYPE) sum += tri__f16_to_f32(((const uint16_t*)src)[i]);
+                    else {
+                        uint8_t v = ((const uint8_t*)src)[i];
+                        sum += (srgb && c < 3) ? tri__srgb_lut[v] : (float)v / 255.0f;
+                    }
+                }
+                float avg = sum * 0.25f;
+                size_t oi = o * (size_t)ch + (size_t)c;
+                if (t->type == TRI_FLOAT_TYPE) ((float*)dst)[oi] = avg;
+                else if (t->type == TRI_HALF_FLOAT_TYPE) ((uint16_t*)dst)[oi] = tri__f32_to_f16(avg);
+                else {
+                    float v = (srgb && c < 3) ? tri_linear_to_srgb(avg) : avg;
+                    int iv = (int)(v * 255.0f + 0.5f);
+                    ((uint8_t*)dst)[oi] = (uint8_t)(iv < 0 ? 0 : (iv > 255 ? 255 : iv));
+                }
+            }
+        }
+    }
+    return dst;
+}
+
+static void tri__release_texture_gpu(TriTexture* t) {
+    if (!tri__renderer || !TRI_R(tri__renderer)->gfxReady) { t->_gpuImage = t->_gpuView = 0; return; }
+    if (t->_gpuView) sg_destroy_view((sg_view){ t->_gpuView });
+    if (t->_gpuImage) sg_destroy_image((sg_image){ t->_gpuImage });
+    t->_gpuImage = t->_gpuView = 0;
+}
+
+void tri__renderer_release_texture(TriTexture* t) {
+    if (t) tri__release_texture_gpu(t);
+}
+
+static void tri__upload_texture(TriRendererInternal* in, TriTexture* t) {
+    (void)in;
+    tri__release_texture_gpu(t);
+    if (!t->image.data || t->image.width <= 0 || t->image.height <= 0) return;
+    int w = t->image.width, h = t->image.height;
+    size_t texel = tri__texel_size(t);
+    size_t rowBytes = texel * (size_t)w;
+    sg_pixel_format fmt = tri__texture_pixel_format(t);
+
+    /* level 0, flipped like WebGL's UNPACK_FLIP_Y */
+    uint8_t* level0 = (uint8_t*)tri__alloc(rowBytes * (size_t)h);
+    for (int y = 0; y < h; y++) {
+        int sy = t->flipY ? h - 1 - y : y;
+        memcpy(level0 + rowBytes * (size_t)y, (const uint8_t*)t->image.data + rowBytes * (size_t)sy, rowBytes);
+    }
+
+    /* 32-bit float textures can't be filtered everywhere (WebGL2 without
+       OES_texture_float_linear): fall back to half floats for filtered sampling. */
+    if (t->type == TRI_FLOAT_TYPE && (t->minFilter != TRI_NEAREST_FILTER || t->magFilter != TRI_NEAREST_FILTER) &&
+        !sg_query_pixelformat(fmt).filter) {
+        size_t n = (size_t)w * (size_t)h * (size_t)tri__texture_channels(t->format);
+        uint16_t* half = (uint16_t*)tri__alloc(n * 2);
+        for (size_t i = 0; i < n; i++) half[i] = tri__f32_to_f16(((float*)level0)[i]);
+        tri__free(level0);
+        level0 = (uint8_t*)half;
+        TriTexture half16 = *t;
+        half16.type = TRI_HALF_FLOAT_TYPE;
+        fmt = tri__texture_pixel_format(&half16);
+        texel = tri__texel_size(&half16);
+    }
+
+    int levels = 1;
+    bool mips = t->generateMipmaps && tri__is_mipmap_filter(t->minFilter);
+    if (mips) {
+        int m = w > h ? w : h;
+        while ((m >> levels) > 0 && levels < 16) levels++;
+    }
+    /* pack all levels into one block */
+    TriTexture fmtTex = *t;
+    if (fmt == SG_PIXELFORMAT_RGBA16F || fmt == SG_PIXELFORMAT_RG16F || fmt == SG_PIXELFORMAT_R16F) fmtTex.type = TRI_HALF_FLOAT_TYPE;
+    size_t total = 0;
+    for (int l = 0; l < levels; l++) {
+        int lw = w >> l, lh = h >> l;
+        if (lw < 1) lw = 1;
+        if (lh < 1) lh = 1;
+        total += texel * (size_t)lw * (size_t)lh;
+    }
+    uint8_t* block = (uint8_t*)tri__alloc(total);
+    memcpy(block, level0, texel * (size_t)w * (size_t)h);
+    size_t offset = texel * (size_t)w * (size_t)h;
+    const void* prev = level0;
+    int pw = w, ph = h;
+    bool srgb = fmt == SG_PIXELFORMAT_SRGB8A8;
+    void* prevOwned = NULL;
+    for (int l = 1; l < levels; l++) {
+        int lw = w >> l, lh = h >> l;
+        if (lw < 1) lw = 1;
+        if (lh < 1) lh = 1;
+        void* next = tri__downsample(&fmtTex, prev, pw, ph, lw, lh, srgb);
+        memcpy(block + offset, next, texel * (size_t)lw * (size_t)lh);
+        offset += texel * (size_t)lw * (size_t)lh;
+        if (prevOwned) tri__free(prevOwned);
+        prevOwned = next;
+        prev = next;
+        pw = lw;
+        ph = lh;
+    }
+    if (prevOwned) tri__free(prevOwned);
+    tri__free(level0);
+
+    sg_image_desc d = { 0 };
+    d.width = w;
+    d.height = h;
+    d.num_mipmaps = levels;
+    d.pixel_format = fmt;
+    d.data.ptr = block;
+    d.data.size = total;
+    d.label = "trident-texture";
+    sg_image img = sg_make_image(&d);
+    tri__free(block);
+    t->_gpuImage = img.id;
+    t->_gpuView = tri__make_texture_view(img).id;
+}
+
+static void tri__ensure_render_target(TriRendererInternal* in, TriRenderTarget* rt);
+
+/* Returns the texture view and sampler for `t`, creating or refreshing them. */
+static bool tri__texture_binding(TriRendererInternal* in, TriTexture* t, sg_view* view, sg_sampler* sampler) {
+    if (!t || t->_magic != TRI_MAGIC_TEXTURE) return false;
+    if (t->_renderTarget) {
+        tri__ensure_render_target(in, t->_renderTarget);
+        if (!t->_gpuView) return false;
+        *view = (sg_view){ t->_gpuView };
+        if (t->_depthTexture) *sampler = in->nearestSampler;
+        else *sampler = tri__sampler(in, t->minFilter, t->magFilter, t->wrapS, t->wrapT, 1, false);
+        return true;
+    }
+    if (t->needsUpdate) {
+        t->version++;
+        t->needsUpdate = false;
+    }
+    if (!t->_gpuImage || t->_gpuVersion != t->version) {
+        tri__upload_texture(in, t);
+        t->_gpuVersion = t->version;
+    }
+    if (!t->_gpuView) return false;
+    *view = (sg_view){ t->_gpuView };
+    bool mips = t->generateMipmaps && tri__is_mipmap_filter(t->minFilter);
+    *sampler = tri__sampler(in, t->minFilter, t->magFilter, t->wrapS, t->wrapT, t->anisotropy, mips);
+    return true;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Render targets                                                              */
+/* -------------------------------------------------------------------------- */
+
+static sg_pixel_format tri__target_color_format(const TriRenderTarget* rt) {
+    TriTexture tmp = *rt->texture;
+    tmp.colorSpace = TRI_NO_COLOR_SPACE;
+    if (tmp.type == TRI_UNSIGNED_BYTE_TYPE) return SG_PIXELFORMAT_RGBA8;
+    return tri__texture_pixel_format(&tmp);
+}
+
+static void tri__release_target_gpu(TriRenderTarget* rt) {
+    bool live = tri__renderer && TRI_R(tri__renderer)->gfxReady;
+    for (int i = 0; i < 4; i++) {
+        if (live) {
+            if (rt->_colorViews[i]) sg_destroy_view((sg_view){ rt->_colorViews[i] });
+            if (rt->_colorImages[i]) sg_destroy_image((sg_image){ rt->_colorImages[i] });
+            if (rt->textures[i] && rt->textures[i]->_gpuView) sg_destroy_view((sg_view){ rt->textures[i]->_gpuView });
+        }
+        rt->_colorViews[i] = rt->_colorImages[i] = 0;
+        if (rt->textures[i]) rt->textures[i]->_gpuView = rt->textures[i]->_gpuImage = 0;
+    }
+    if (live) {
+        if (rt->_depthView) sg_destroy_view((sg_view){ rt->_depthView });
+        if (rt->depthTexture && rt->depthTexture->_gpuView) sg_destroy_view((sg_view){ rt->depthTexture->_gpuView });
+        if (rt->_depthImage) sg_destroy_image((sg_image){ rt->_depthImage });
+    }
+    rt->_depthView = rt->_depthImage = 0;
+    if (rt->depthTexture) rt->depthTexture->_gpuView = rt->depthTexture->_gpuImage = 0;
+    rt->_gpuWidth = rt->_gpuHeight = 0;
+}
+
+void tri__renderer_release_render_target(TriRenderTarget* rt) {
+    if (!rt) return;
+    if (tri__renderer && TRI_R(tri__renderer)->currentTarget == rt) TRI_R(tri__renderer)->currentTarget = NULL;
+    if (tri__renderer && TRI_R(tri__renderer)->openTarget == rt) {
+        if (TRI_R(tri__renderer)->openPass == 2) sg_end_pass();
+        TRI_R(tri__renderer)->openPass = 0;
+        TRI_R(tri__renderer)->openTarget = NULL;
+    }
+    tri__release_target_gpu(rt);
+}
+
+static void tri__ensure_render_target(TriRendererInternal* in, TriRenderTarget* rt) {
+    (void)in;
+    if (rt->_gpuWidth == rt->width && rt->_gpuHeight == rt->height && (rt->_colorImages[0] || rt->_depthImage)) return;
+    tri__release_target_gpu(rt);
+    bool colorless = rt->options.format == TRI_DEPTH_FORMAT;
+    if (!colorless) {
+        sg_pixel_format fmt = tri__target_color_format(rt);
+        for (int i = 0; i < rt->options.count; i++) {
+            sg_image img = sg_make_image(&(sg_image_desc){ .usage.color_attachment = true, .width = rt->width, .height = rt->height,
+                                                           .pixel_format = fmt, .sample_count = 1, .label = "trident-rt-color" });
+            rt->_colorImages[i] = img.id;
+            rt->_colorViews[i] = sg_make_view(&(sg_view_desc){ .color_attachment.image = img }).id;
+            rt->textures[i]->_gpuImage = img.id;
+            rt->textures[i]->_gpuView = tri__make_texture_view(img).id;
+        }
+    }
+    if (rt->options.depthBuffer || rt->depthTexture) {
+        sg_image img = sg_make_image(&(sg_image_desc){ .usage.depth_stencil_attachment = true, .width = rt->width, .height = rt->height,
+                                                       .pixel_format = SG_PIXELFORMAT_DEPTH, .sample_count = 1, .label = "trident-rt-depth" });
+        rt->_depthImage = img.id;
+        rt->_depthView = sg_make_view(&(sg_view_desc){ .depth_stencil_attachment.image = img }).id;
+        if (rt->depthTexture) {
+            rt->depthTexture->_gpuImage = img.id;
+            rt->depthTexture->_gpuView = tri__make_texture_view(img).id;
+        }
+    }
+    rt->_gpuWidth = rt->width;
+    rt->_gpuHeight = rt->height;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Passes                                                                      */
+/* -------------------------------------------------------------------------- */
+
+static void tri__end_pass(TriRendererInternal* in) {
+    if (in->openPass) sg_end_pass();
+    in->openPass = 0;
+    in->openTarget = NULL;
+}
+
+static sg_color tri__clear_value(TriRendererInternal* in, TriColor c, float a, bool toScreen) {
+    /* the canvas is sRGB-encoded, like three.js's default output; targets stay linear */
+    (void)in;
+    if (toScreen && tri__renderer->outputColorSpace == TRI_SRGB_COLOR_SPACE)
+        return (sg_color){ tri_linear_to_srgb(c.r), tri_linear_to_srgb(c.g), tri_linear_to_srgb(c.b), a };
+    return (sg_color){ c.r, c.g, c.b, a };
+}
+
+/* Opens a pass on `target` (NULL = screen). clear: clear color and depth. */
+static void tri__begin_pass(TriRendererInternal* in, TriRenderTarget* target, bool clear, TriColor clearColor, float clearAlpha) {
+    tri__end_pass(in);
+    sg_pass pass = { 0 };
+    bool toScreen = target == NULL;
+    sg_load_action load = clear ? SG_LOADACTION_CLEAR : SG_LOADACTION_LOAD;
+    if (toScreen && !in->screenPassDone) load = SG_LOADACTION_CLEAR; /* the drawing buffer starts undefined */
+    for (int i = 0; i < SG_MAX_COLOR_ATTACHMENTS; i++) {
+        pass.action.colors[i].load_action = load;
+        pass.action.colors[i].clear_value = tri__clear_value(in, clearColor, clearAlpha, toScreen);
+    }
+    pass.action.depth.load_action = load;
+    pass.action.depth.clear_value = 1.0f;
+    pass.action.stencil.load_action = load;
+    if (toScreen) {
+        pass.swapchain = sglue_swapchain();
+        pass.label = "trident-screen";
+        in->pass.colorFormat = pass.swapchain.color_format;
+        in->pass.depthFormat = pass.swapchain.depth_format;
+        in->pass.sampleCount = pass.swapchain.sample_count;
+        in->pass.colorCount = 1;
+        in->pass.width = sapp_width();
+        in->pass.height = sapp_height();
+        in->pass.isScreen = true;
+        in->openPass = 1;
+        in->screenPassDone = true;
+    } else {
+        tri__ensure_render_target(in, target);
+        bool colorless = target->options.format == TRI_DEPTH_FORMAT;
+        int count = colorless ? 0 : target->options.count;
+        for (int i = 0; i < count; i++) pass.attachments.colors[i] = (sg_view){ target->_colorViews[i] };
+        if (target->_depthView) pass.attachments.depth_stencil = (sg_view){ target->_depthView };
+        pass.label = "trident-target";
+        in->pass.colorFormat = colorless ? SG_PIXELFORMAT_NONE : tri__target_color_format(target);
+        in->pass.depthFormat = target->_depthView ? SG_PIXELFORMAT_DEPTH : SG_PIXELFORMAT_NONE;
+        in->pass.sampleCount = 1;
+        in->pass.colorCount = count;
+        in->pass.width = target->width;
+        in->pass.height = target->height;
+        in->pass.isScreen = false;
+        in->openPass = 2;
+        in->openTarget = target;
+    }
+    sg_begin_pass(&pass);
+}
+
+static void tri__apply_viewport(TriRendererInternal* in) {
+    float scale = in->pass.isScreen ? sapp_dpi_scale() : 1.0f;
+    if (in->viewportSet) {
+        sg_apply_viewportf(in->viewport[0] * scale, in->viewport[1] * scale, in->viewport[2] * scale, in->viewport[3] * scale, false);
+    } else if (!in->pass.isScreen && in->openTarget) {
+        TriRenderTarget* t = in->openTarget;
+        sg_apply_viewport(t->viewport.x, t->viewport.y, t->viewport.z, t->viewport.w, false);
+    }
+    if (in->scissorTest && in->scissorSet) {
+        sg_apply_scissor_rectf(in->scissor[0] * scale, in->scissor[1] * scale, in->scissor[2] * scale, in->scissor[3] * scale, false);
+    }
+}
+
+void tri_renderer_clear(TriRenderer* r) {
+    TriRendererInternal* in = TRI_R(r);
+    if (!in->gfxReady) return;
+    tri__begin_pass(in, in->currentTarget, true, in->clearColor, in->clearAlpha);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Pipelines                                                                   */
+/* -------------------------------------------------------------------------- */
+
+static sg_pipeline tri__get_pipeline(TriRendererInternal* in, const TriPipelineKey* key) {
+    for (int i = 0; i < in->pipelineCount; i++)
+        if (memcmp(&in->pipelines[i].key, key, sizeof(*key)) == 0) return in->pipelines[i].pipeline;
+
+    TriProgram* prog = tri__program(in, key->program);
     sg_pipeline_desc desc = { 0 };
-    desc.shader = r->shaders[program];
-    desc.layout.buffers[0].stride = 12;
-    desc.layout.buffers[1].stride = 12;
-    desc.layout.buffers[2].stride = 8;
-    desc.layout.attrs[0] = (sg_vertex_attr_state){ .buffer_index = 0, .format = SG_VERTEXFORMAT_FLOAT3 };
-    desc.layout.attrs[1] = (sg_vertex_attr_state){ .buffer_index = 1, .format = SG_VERTEXFORMAT_FLOAT3 };
-    desc.layout.attrs[2] = (sg_vertex_attr_state){ .buffer_index = 2, .format = SG_VERTEXFORMAT_FLOAT2 };
-    desc.index_type = indexType;
+    desc.shader = prog->shader;
+    if (key->program == TRI_PROGRAM_BACKGROUND) {
+        desc.layout.attrs[ATTR_background_position] = (sg_vertex_attr_state){ .buffer_index = 0, .format = SG_VERTEXFORMAT_FLOAT3 };
+    } else {
+        int variant = key->program % TRI_VARIANT_COUNT;
+        desc.layout.attrs[0] = (sg_vertex_attr_state){ .buffer_index = 0, .format = SG_VERTEXFORMAT_FLOAT3 };
+        desc.layout.attrs[1] = (sg_vertex_attr_state){ .buffer_index = 1, .format = SG_VERTEXFORMAT_FLOAT3 };
+        desc.layout.attrs[2] = (sg_vertex_attr_state){ .buffer_index = 2, .format = SG_VERTEXFORMAT_FLOAT2 };
+        desc.layout.attrs[3] = (sg_vertex_attr_state){ .buffer_index = 3, .format = key->colorItemSize == 3 ? SG_VERTEXFORMAT_FLOAT3 : SG_VERTEXFORMAT_FLOAT4 };
+        if (variant == TRI_VARIANT_INST) {
+            desc.layout.buffers[4].step_func = SG_VERTEXSTEP_PER_INSTANCE;
+            desc.layout.buffers[4].stride = 64;
+            for (int c = 0; c < 4; c++)
+                desc.layout.attrs[4 + c] = (sg_vertex_attr_state){ .buffer_index = 4, .offset = c * 16, .format = SG_VERTEXFORMAT_FLOAT4 };
+            desc.layout.buffers[5].step_func = SG_VERTEXSTEP_PER_INSTANCE;
+            desc.layout.buffers[5].stride = 12;
+            desc.layout.attrs[8] = (sg_vertex_attr_state){ .buffer_index = 5, .format = SG_VERTEXFORMAT_FLOAT3 };
+        } else if (variant == TRI_VARIANT_SKIN) {
+            desc.layout.attrs[4] = (sg_vertex_attr_state){ .buffer_index = 4, .format = SG_VERTEXFORMAT_FLOAT4 };
+            desc.layout.attrs[5] = (sg_vertex_attr_state){ .buffer_index = 5, .format = SG_VERTEXFORMAT_FLOAT4 };
+        }
+    }
+    desc.index_type = (sg_index_type)key->indexType;
     desc.face_winding = SG_FACEWINDING_CCW; /* three.js convention */
-    desc.cull_mode = m->side == TRI_FRONT_SIDE ? SG_CULLMODE_BACK : (m->side == TRI_BACK_SIDE ? SG_CULLMODE_FRONT : SG_CULLMODE_NONE);
-    desc.depth.compare = m->depthTest ? SG_COMPAREFUNC_LESS_EQUAL : SG_COMPAREFUNC_ALWAYS;
-    desc.depth.write_enabled = m->depthWrite;
-    if (m->transparent) {
-        /* three.js NormalBlending without premultiplied alpha */
-        desc.colors[0].blend = (sg_blend_state){
-            .enabled = true,
-            .src_factor_rgb = SG_BLENDFACTOR_SRC_ALPHA,
-            .dst_factor_rgb = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
-            .src_factor_alpha = SG_BLENDFACTOR_ONE,
-            .dst_factor_alpha = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
-        };
+    desc.cull_mode = (sg_cull_mode)key->cull;
+    desc.depth.compare = (sg_compare_func)key->depthCompare;
+    desc.depth.write_enabled = key->depthWrite != 0;
+    desc.depth.pixel_format = (sg_pixel_format)key->depthFormat;
+    desc.sample_count = key->sampleCount;
+    desc.color_count = key->colorCount;
+    for (int i = 0; i < key->colorCount; i++) {
+        desc.colors[i].pixel_format = (sg_pixel_format)key->colorFormat;
+        desc.colors[i].write_mask = key->colorWrite ? SG_COLORMASK_RGBA : SG_COLORMASK_NONE;
+        if (key->blending == 1) {
+            /* NormalBlending, non-premultiplied */
+            desc.colors[i].blend = (sg_blend_state){
+                .enabled = true,
+                .src_factor_rgb = SG_BLENDFACTOR_SRC_ALPHA, .dst_factor_rgb = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+                .src_factor_alpha = SG_BLENDFACTOR_ONE, .dst_factor_alpha = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+            };
+        } else if (key->blending == 2) {
+            /* AdditiveBlending, non-premultiplied */
+            desc.colors[i].blend = (sg_blend_state){
+                .enabled = true,
+                .src_factor_rgb = SG_BLENDFACTOR_SRC_ALPHA, .dst_factor_rgb = SG_BLENDFACTOR_ONE,
+                .src_factor_alpha = SG_BLENDFACTOR_SRC_ALPHA, .dst_factor_alpha = SG_BLENDFACTOR_ONE,
+            };
+        }
     }
     desc.label = "trident-pipeline";
     sg_pipeline pip = sg_make_pipeline(&desc);
-    if (r->pipelineCount < TRI_MAX_PIPELINES) {
-        r->pipelines[r->pipelineCount].key = key;
-        r->pipelines[r->pipelineCount].pipeline = pip;
-        r->pipelineCount++;
+    if (in->pipelineCount < TRI_MAX_PIPELINES) {
+        in->pipelines[in->pipelineCount].key = *key;
+        in->pipelines[in->pipelineCount].pipeline = pip;
+        in->pipelineCount++;
     } else {
         TRI_LOG_ERROR("pipeline cache is full");
     }
     return pip;
 }
 
+static void tri__pass_key(const TriRendererInternal* in, TriPipelineKey* key) {
+    key->colorFormat = (uint8_t)in->pass.colorFormat;
+    key->depthFormat = (uint8_t)in->pass.depthFormat;
+    key->sampleCount = (uint8_t)in->pass.sampleCount;
+    key->colorCount = (uint8_t)in->pass.colorCount;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Scene traversal                                                             */
 /* -------------------------------------------------------------------------- */
+
+static int tri__kind_for(const TriMaterial* m) {
+    switch (m->materialType) {
+    case TRI_MESH_LAMBERT_MATERIAL: return TRI_KIND_LAMBERT;
+    case TRI_MESH_PHONG_MATERIAL: return TRI_KIND_PHONG;
+    case TRI_MESH_STANDARD_MATERIAL: return TRI_KIND_STANDARD;
+    case TRI_MESH_NORMAL_MATERIAL: return TRI_KIND_NORMAL;
+    case TRI_MESH_BASIC_MATERIAL:
+    default: return TRI_KIND_BASIC;
+    }
+}
+
+static int tri__variant_for(const TriObject3D* o) {
+    if (o->objectType == TRI_INSTANCED_MESH) return TRI_VARIANT_INST;
+    if (o->objectType == TRI_SKINNED_MESH) return TRI_VARIANT_SKIN;
+    return TRI_VARIANT_STD;
+}
 
 static void tri__push_item(TriRenderItem** arr, int* count, int* cap, TriRenderItem item) {
     if (*count == *cap) {
@@ -241,66 +843,100 @@ static void tri__push_item(TriRenderItem** arr, int* count, int* cap, TriRenderI
     (*arr)[(*count)++] = item;
 }
 
+static void tri__set4(float* dst, float x, float y, float z, float w) { dst[0] = x; dst[1] = y; dst[2] = z; dst[3] = w; }
+
+static TriVector3 tri__target_position(TriObject3D* target) {
+    if (!target) return tri_vec3(0, 0, 0);
+    if (!target->parent) tri_object3d_update_matrix_world(target, false);
+    return tri_vec3_set_from_matrix_position(&target->matrixWorld);
+}
+
 static void tri__project_object(TriRenderer* r, TriObject3D* o, const TriCamera* camera, const TriMatrix4* viewProj) {
+    TriRendererInternal* in = TRI_R(r);
     if (!o->visible) return;
-    switch (o->objectType) {
-    case TRI_MESH: {
+    fs_lights_t* L = &in->lights;
+    const TriMatrix4* view = &camera->matrixWorldInverse;
+    if (tri__is_mesh(o)) {
         TriMesh* mesh = (TriMesh*)o;
         if (mesh->geometry && mesh->material && mesh->material->visible) {
             TriVector3 p = tri_vec3_set_from_matrix_position(&o->matrixWorld);
             p = tri_vec3_apply_matrix4(p, viewProj);
-            TriRenderItem item = { mesh, mesh->material, tri__program_for(mesh->material), p.z, o->renderOrder, r->itemOrder++ };
-            if (mesh->material->transparent) tri__push_item(&r->transparent, &r->transparentCount, &r->transparentCap, item);
-            else tri__push_item(&r->opaque, &r->opaqueCount, &r->opaqueCap, item);
+            TriRenderItem item = { mesh, mesh->material, tri__kind_for(mesh->material), p.z, o->renderOrder, in->itemOrder++ };
+            if (mesh->material->transparent) tri__push_item(&in->transparent, &in->transparentCount, &in->transparentCap, item);
+            else tri__push_item(&in->opaque, &in->opaqueCount, &in->opaqueCap, item);
         }
-        break;
-    }
-    case TRI_AMBIENT_LIGHT: {
-        TriLight* l = (TriLight*)o;
-        r->lights.ambient[0] += l->color.r * l->intensity;
-        r->lights.ambient[1] += l->color.g * l->intensity;
-        r->lights.ambient[2] += l->color.b * l->intensity;
-        break;
-    }
-    case TRI_DIRECTIONAL_LIGHT: {
-        TriDirectionalLight* l = (TriDirectionalLight*)o;
-        if (r->lights.dirCount >= TRI_MAX_DIR_LIGHTS) { TRI_LOG_WARN("too many directional lights (max %d)", TRI_MAX_DIR_LIGHTS); break; }
-        if (l->target && !l->target->parent) tri_object3d_update_matrix_world(l->target, false);
-        TriVector3 from = tri_vec3_set_from_matrix_position(&o->matrixWorld);
-        TriVector3 to = l->target ? tri_vec3_set_from_matrix_position(&l->target->matrixWorld) : tri_vec3(0, 0, 0);
-        TriVector3 dir = tri_vec3_transform_direction(tri_vec3_sub(from, to), &camera->matrixWorldInverse);
-        int i = r->lights.dirCount++;
-        r->lights.dirDirection[i][0] = dir.x; r->lights.dirDirection[i][1] = dir.y; r->lights.dirDirection[i][2] = dir.z;
-        r->lights.dirColor[i][0] = l->color.r * l->intensity;
-        r->lights.dirColor[i][1] = l->color.g * l->intensity;
-        r->lights.dirColor[i][2] = l->color.b * l->intensity;
-        break;
-    }
-    case TRI_POINT_LIGHT: {
-        TriPointLight* l = (TriPointLight*)o;
-        if (r->lights.pointCount >= TRI_MAX_POINT_LIGHTS) { TRI_LOG_WARN("too many point lights (max %d)", TRI_MAX_POINT_LIGHTS); break; }
-        TriVector3 p = tri_vec3_apply_matrix4(tri_vec3_set_from_matrix_position(&o->matrixWorld), &camera->matrixWorldInverse);
-        int i = r->lights.pointCount++;
-        r->lights.pointPosition[i][0] = p.x; r->lights.pointPosition[i][1] = p.y; r->lights.pointPosition[i][2] = p.z;
-        r->lights.pointColor[i][0] = l->color.r * l->intensity;
-        r->lights.pointColor[i][1] = l->color.g * l->intensity;
-        r->lights.pointColor[i][2] = l->color.b * l->intensity;
-        r->lights.pointParams[i][0] = l->distance;
-        r->lights.pointParams[i][1] = l->decay;
-        break;
-    }
-    default: break;
+    } else {
+        switch (o->objectType) {
+        case TRI_AMBIENT_LIGHT: {
+            TriLight* l = (TriLight*)o;
+            L->ambientLightColor[0] += l->color.r * l->intensity;
+            L->ambientLightColor[1] += l->color.g * l->intensity;
+            L->ambientLightColor[2] += l->color.b * l->intensity;
+            break;
+        }
+        case TRI_HEMISPHERE_LIGHT: {
+            TriHemisphereLight* l = (TriHemisphereLight*)o;
+            TriVector3 d = tri_vec3_transform_direction(tri_vec3_set_from_matrix_position(&o->matrixWorld), view);
+            tri__set4(L->hemiSkyColor, l->color.r * l->intensity, l->color.g * l->intensity, l->color.b * l->intensity, 1);
+            tri__set4(L->hemiGroundColor, l->groundColor.r * l->intensity, l->groundColor.g * l->intensity, l->groundColor.b * l->intensity, 0);
+            tri__set4(L->hemiDirection, d.x, d.y, d.z, 0);
+            break;
+        }
+        case TRI_DIRECTIONAL_LIGHT: {
+            TriDirectionalLight* l = (TriDirectionalLight*)o;
+            if (in->dirCount >= TRI_MAX_DIR_LIGHTS) { TRI_LOG_WARN("too many directional lights (max %d)", TRI_MAX_DIR_LIGHTS); break; }
+            TriVector3 from = tri_vec3_set_from_matrix_position(&o->matrixWorld);
+            TriVector3 dir = tri_vec3_transform_direction(tri_vec3_sub(from, tri__target_position(l->target)), view);
+            int i = in->dirCount++;
+            float shadowIndex = -1;
+            if (r->shadowMap.enabled && o->castShadow && l->shadow && in->shadowCount < TRI_MAX_SHADOWS) {
+                shadowIndex = (float)in->shadowCount;
+                in->shadowLights[in->shadowCount++] = (TriShadowLight){ (TriLight*)l, l->shadow };
+            }
+            tri__set4(L->dirDirection[i], dir.x, dir.y, dir.z, 0);
+            tri__set4(L->dirColor[i], l->color.r * l->intensity, l->color.g * l->intensity, l->color.b * l->intensity, shadowIndex);
+            break;
+        }
+        case TRI_POINT_LIGHT: {
+            TriPointLight* l = (TriPointLight*)o;
+            if (in->pointCount >= TRI_MAX_POINT_LIGHTS) { TRI_LOG_WARN("too many point lights (max %d)", TRI_MAX_POINT_LIGHTS); break; }
+            TriVector3 p = tri_vec3_apply_matrix4(tri_vec3_set_from_matrix_position(&o->matrixWorld), view);
+            int i = in->pointCount++;
+            tri__set4(L->pointPosition[i], p.x, p.y, p.z, 0);
+            tri__set4(L->pointColor[i], l->color.r * l->intensity, l->color.g * l->intensity, l->color.b * l->intensity, 0);
+            tri__set4(L->pointParams[i], l->distance, l->decay, 0, 0);
+            break;
+        }
+        case TRI_SPOT_LIGHT: {
+            TriSpotLight* l = (TriSpotLight*)o;
+            if (in->spotCount >= TRI_MAX_SPOT_LIGHTS) { TRI_LOG_WARN("too many spot lights (max %d)", TRI_MAX_SPOT_LIGHTS); break; }
+            TriVector3 from = tri_vec3_set_from_matrix_position(&o->matrixWorld);
+            TriVector3 p = tri_vec3_apply_matrix4(from, view);
+            TriVector3 dir = tri_vec3_transform_direction(tri_vec3_sub(from, tri__target_position(l->target)), view);
+            int i = in->spotCount++;
+            float shadowIndex = -1;
+            if (r->shadowMap.enabled && o->castShadow && l->shadow && in->shadowCount < TRI_MAX_SHADOWS) {
+                shadowIndex = (float)in->shadowCount;
+                in->shadowLights[in->shadowCount++] = (TriShadowLight){ (TriLight*)l, l->shadow };
+            }
+            tri__set4(L->spotPosition[i], p.x, p.y, p.z, 0);
+            tri__set4(L->spotDirection[i], dir.x, dir.y, dir.z, 0);
+            tri__set4(L->spotColor[i], l->color.r * l->intensity, l->color.g * l->intensity, l->color.b * l->intensity, shadowIndex);
+            tri__set4(L->spotParams[i], l->distance, l->decay, cosf(l->angle), cosf(l->angle * (1 - l->penumbra)));
+            break;
+        }
+        default: break;
+        }
     }
     for (int i = 0; i < o->childrenCount; i++) tri__project_object(r, o->children[i], camera, viewProj);
 }
 
-/* three.js painterSortStable / reversePainterSortStable (minus program/material id keys
-   that only matter for state-change batching). */
+/* three.js painterSortStable / reversePainterSortStable */
 static int tri__cmp_opaque(const void* pa, const void* pb) {
     const TriRenderItem* a = (const TriRenderItem*)pa;
     const TriRenderItem* b = (const TriRenderItem*)pb;
     if (a->renderOrder != b->renderOrder) return a->renderOrder - b->renderOrder;
-    if (a->program != b->program) return a->program - b->program;
+    if (a->kind != b->kind) return a->kind - b->kind;
     if (a->z != b->z) return a->z < b->z ? -1 : 1;
     return a->order - b->order;
 }
@@ -319,10 +955,94 @@ static int tri__cmp_transparent(const void* pa, const void* pb) {
 
 static void tri__copy_mat4(float* dst, const TriMatrix4* m) { memcpy(dst, m->elements, sizeof(float) * 16); }
 
-static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriCamera* camera) {
+typedef struct TriDrawContext {
+    const TriCamera* camera;
+    TriScene*        scene;       /* NULL if the root isn't a Scene */
+    bool             depthOnly;   /* shadow pass */
+    bool             toScreen;
+} TriDrawContext;
+
+static TriColor tri__color_or(const TriColor* c) { return c ? *c : tri_color_rgb(1, 1, 1); }
+
+/* Material-specific fields, read through the shared struct layout. */
+typedef struct TriMaterialView {
+    TriColor color, emissive, specular;
+    float shininess, roughness, metalness, aoMapIntensity, emissiveIntensity, envMapIntensity;
+    TriVector2 normalScale;
+    TriTexture *map, *normalMap, *roughnessMap, *metalnessMap, *aoMap, *emissiveMap, *envMap;
+} TriMaterialView;
+
+static TriMaterialView tri__material_view(TriMaterial* m) {
+    TriMaterialView v;
+    memset(&v, 0, sizeof(v));
+    v.color = tri_color_rgb(1, 1, 1);
+    v.aoMapIntensity = 1;
+    v.emissiveIntensity = 1;
+    v.envMapIntensity = 1;
+    v.normalScale = tri_vec2(1, 1);
+    switch (m->materialType) {
+    case TRI_MESH_BASIC_MATERIAL: {
+        TriMeshBasicMaterial* b = (TriMeshBasicMaterial*)m;
+        v.color = b->color; v.map = b->map; v.aoMap = b->aoMap; v.aoMapIntensity = b->aoMapIntensity;
+        break;
+    }
+    case TRI_MESH_LAMBERT_MATERIAL: {
+        TriMeshLambertMaterial* l = (TriMeshLambertMaterial*)m;
+        v.color = l->color; v.emissive = l->emissive; v.emissiveIntensity = l->emissiveIntensity;
+        v.map = l->map; v.emissiveMap = l->emissiveMap; v.normalMap = l->normalMap; v.normalScale = l->normalScale;
+        v.aoMap = l->aoMap; v.aoMapIntensity = l->aoMapIntensity;
+        break;
+    }
+    case TRI_MESH_PHONG_MATERIAL: {
+        TriMeshPhongMaterial* p = (TriMeshPhongMaterial*)m;
+        v.color = p->color; v.emissive = p->emissive; v.emissiveIntensity = p->emissiveIntensity;
+        v.specular = p->specular; v.shininess = p->shininess;
+        v.map = p->map; v.emissiveMap = p->emissiveMap; v.normalMap = p->normalMap; v.normalScale = p->normalScale;
+        v.aoMap = p->aoMap; v.aoMapIntensity = p->aoMapIntensity;
+        break;
+    }
+    case TRI_MESH_STANDARD_MATERIAL: {
+        TriMeshStandardMaterial* s = (TriMeshStandardMaterial*)m;
+        v.color = s->color; v.roughness = s->roughness; v.metalness = s->metalness;
+        v.map = s->map; v.roughnessMap = s->roughnessMap; v.metalnessMap = s->metalnessMap;
+        v.normalMap = s->normalMap; v.normalScale = s->normalScale;
+        v.aoMap = s->aoMap; v.aoMapIntensity = s->aoMapIntensity;
+        v.emissive = s->emissive; v.emissiveIntensity = s->emissiveIntensity; v.emissiveMap = s->emissiveMap;
+        v.envMap = s->envMap; v.envMapIntensity = s->envMapIntensity;
+        break;
+    }
+    case TRI_MESH_NORMAL_MATERIAL: {
+        TriMeshNormalMaterial* n = (TriMeshNormalMaterial*)m;
+        v.normalMap = n->normalMap; v.normalScale = n->normalScale;
+        break;
+    }
+    default: break;
+    }
+    (void)tri__color_or;
+    return v;
+}
+
+/* three.js constants -> shader tone mapping ids (see toneMap() in the shader) */
+static float tri__tone_mapping_id(TriToneMapping t) {
+    switch (t) {
+    case TRI_LINEAR_TONE_MAPPING: return 1;
+    case TRI_REINHARD_TONE_MAPPING: return 2;
+    case TRI_CINEON_TONE_MAPPING: return 3;
+    case TRI_ACES_FILMIC_TONE_MAPPING: return 4;
+    case TRI_AGX_TONE_MAPPING: return 5;
+    case TRI_NEUTRAL_TONE_MAPPING: return 6;
+    default: return 0;
+    }
+}
+
+static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriDrawContext* ctx) {
+    TriRendererInternal* in = TRI_R(r);
     TriMesh* mesh = item->mesh;
     TriBufferGeometry* g = mesh->geometry;
     TriMaterial* m = item->material;
+    const TriCamera* camera = ctx->camera;
+    int variant = tri__variant_for((TriObject3D*)mesh);
+    int kind = ctx->depthOnly ? TRI_KIND_DEPTH : item->kind;
 
     TriBufferAttribute* pos = tri_buffer_geometry_get_attribute(g, "position");
     if (!pos || pos->arrayType != TRI_FLOAT32 || pos->itemSize != 3) {
@@ -331,142 +1051,349 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriC
     }
     TriBufferAttribute* nrm = tri_buffer_geometry_get_attribute(g, "normal");
     TriBufferAttribute* uv = tri_buffer_geometry_get_attribute(g, "uv");
+    TriBufferAttribute* col = m->vertexColors ? tri_buffer_geometry_get_attribute(g, "color") : NULL;
     if (nrm && (nrm->arrayType != TRI_FLOAT32 || nrm->itemSize != 3 || nrm->count < pos->count)) nrm = NULL;
     if (uv && (uv->arrayType != TRI_FLOAT32 || uv->itemSize != 2 || uv->count < pos->count)) uv = NULL;
+    if (col && (col->arrayType != TRI_FLOAT32 || (col->itemSize != 3 && col->itemSize != 4) || col->count < pos->count)) col = NULL;
 
+    int instances = 1;
+    TriInstancedMesh* im = variant == TRI_VARIANT_INST ? (TriInstancedMesh*)mesh : NULL;
+    if (im) {
+        instances = im->count < im->instanceMatrix->count ? im->count : im->instanceMatrix->count;
+        if (instances <= 0) return;
+    }
+    /* one zero buffer, big enough for every missing attribute of this draw
+       (fetching it again with a bigger size would replace the buffer) */
+    size_t zeroBytes = (size_t)pos->count * 16;
+    if (im && (size_t)instances * 12 > zeroBytes) zeroBytes = (size_t)instances * 12;
+    sg_buffer zero = tri__zero_buffer(in, zeroBytes);
     sg_bindings bind = { 0 };
     bind.vertex_buffers[0] = tri__upload_attribute(pos, false);
-    bind.vertex_buffers[1] = nrm ? tri__upload_attribute(nrm, false) : tri__zero_buffer(r, (size_t)pos->count * 12);
-    bind.vertex_buffers[2] = uv ? tri__upload_attribute(uv, false) : tri__zero_buffer(r, (size_t)pos->count * 8);
+    bind.vertex_buffers[1] = nrm ? tri__upload_attribute(nrm, false) : zero;
+    bind.vertex_buffers[2] = uv ? tri__upload_attribute(uv, false) : zero;
+    bind.vertex_buffers[3] = col ? tri__upload_attribute(col, false) : zero;
+    bool instanceColors = false;
+    if (im) {
+        bind.vertex_buffers[4] = tri__upload_attribute(im->instanceMatrix, false);
+        if (im->instanceColor) {
+            bind.vertex_buffers[5] = tri__upload_attribute(im->instanceColor, false);
+            instanceColors = true;
+        } else {
+            bind.vertex_buffers[5] = zero;
+        }
+    }
 
-    sg_index_type indexType = SG_INDEXTYPE_NONE;
+    TriPipelineKey key;
+    memset(&key, 0, sizeof(key));
+    key.program = (uint8_t)(kind * TRI_VARIANT_COUNT + variant);
+    TriSide side = m->side;
+    if (ctx->depthOnly) side = m->side == TRI_FRONT_SIDE ? TRI_BACK_SIDE : (m->side == TRI_BACK_SIDE ? TRI_FRONT_SIDE : TRI_DOUBLE_SIDE);
+    key.cull = (uint8_t)(side == TRI_FRONT_SIDE ? SG_CULLMODE_BACK : (side == TRI_BACK_SIDE ? SG_CULLMODE_FRONT : SG_CULLMODE_NONE));
+    if (!ctx->depthOnly) {
+        if (m->blending == TRI_ADDITIVE_BLENDING) key.blending = 2;
+        else if (m->blending == TRI_NORMAL_BLENDING && m->transparent) key.blending = 1;
+    }
+    key.depthCompare = (uint8_t)(m->depthTest ? SG_COMPAREFUNC_LESS_EQUAL : SG_COMPAREFUNC_ALWAYS);
+    key.depthWrite = m->depthWrite ? 1 : 0;
+    key.colorWrite = m->colorWrite ? 1 : 0;
+    key.colorItemSize = (uint8_t)(col ? col->itemSize : 4);
+
     int count = pos->count;
     if (g->index) {
         bind.index_buffer = tri__upload_attribute(g->index, true);
-        indexType = g->index->arrayType == TRI_UINT16 ? SG_INDEXTYPE_UINT16 : SG_INDEXTYPE_UINT32;
+        key.indexType = (uint8_t)(g->index->arrayType == TRI_UINT16 ? SG_INDEXTYPE_UINT16 : SG_INDEXTYPE_UINT32);
         count = g->index->count;
+    } else {
+        key.indexType = SG_INDEXTYPE_NONE;
     }
     int start = g->drawRange.start;
     if (g->drawRange.count >= 0 && start + g->drawRange.count < count) count = start + g->drawRange.count;
     count -= start;
     if (count <= 0) return;
+    tri__pass_key(in, &key);
 
-    sg_apply_pipeline(tri__get_pipeline(r, item->program, m, indexType));
+    /* textures */
+    TriMaterialView mv = tri__material_view(m);
+    sg_view views[7];
+    sg_sampler samplers[7];
+    TriTexture* maps[7] = { mv.map, mv.normalMap, mv.roughnessMap, mv.metalnessMap, mv.aoMap, mv.emissiveMap, NULL };
+    bool has[7] = { false };
+    for (int i = 0; i < 6; i++) {
+        has[i] = tri__texture_binding(in, maps[i], &views[i], &samplers[i]);
+        if (!has[i]) { views[i] = in->whiteView; samplers[i] = in->linearSampler; }
+    }
+    views[6] = in->cubeView;
+    samplers[6] = in->linearSampler;
+
+    TriProgram* prog = tri__program(in, key.program);
+    sg_apply_pipeline(tri__get_pipeline(in, &key));
+    for (int i = 0; i < 7; i++) {
+        bind.views[i] = views[i];
+        bind.samplers[i] = samplers[i];
+    }
+    bind.views[VIEW_dfgLUT] = in->dfgView;
+    bind.samplers[SMP_dfgSampler] = in->linearSampler;
+    bind.views[VIEW_shadowMap0] = in->depthView;
+    bind.views[VIEW_shadowMap1] = in->depthView;
+    for (int s = 0; s < in->shadowCount && !ctx->depthOnly; s++) {
+        TriRenderTarget* map = in->shadowLights[s].shadow->map;
+        if (map && map->_depthImage && map->depthTexture && map->depthTexture->_gpuView)
+            bind.views[VIEW_shadowMap0 + s] = (sg_view){ map->depthTexture->_gpuView };
+    }
+    bind.samplers[SMP_shadowSampler] = in->shadowSampler;
+    bind.views[VIEW_boneTexture] = in->boneView;
+    bind.samplers[SMP_boneSampler] = in->nearestSampler;
     sg_apply_bindings(&bind);
 
     vs_params_t vs;
+    memset(&vs, 0, sizeof(vs));
     TriMatrix4 modelView = tri_mat4_multiply(&camera->matrixWorldInverse, &mesh->matrixWorld);
     TriMatrix3 n3 = tri_mat3_get_normal_matrix(&modelView);
     TriMatrix4 n4 = tri_mat4_identity();
     for (int c = 0; c < 3; c++)
         for (int row = 0; row < 3; row++) n4.elements[c * 4 + row] = n3.elements[c * 3 + row];
+    TriMatrix4 identity = tri_mat4_identity();
     tri__copy_mat4(vs.modelMatrix, &mesh->matrixWorld);
     tri__copy_mat4(vs.modelViewMatrix, &modelView);
     tri__copy_mat4(vs.projectionMatrix, &camera->projectionMatrix);
+    tri__copy_mat4(vs.viewMatrix, &camera->matrixWorldInverse);
     tri__copy_mat4(vs.normalMatrix, &n4);
+    tri__copy_mat4(vs.bindMatrix, &identity);
+    tri__copy_mat4(vs.bindMatrixInverse, &identity);
+    vs.vsFlags[0] = col ? 1.0f : 0.0f;
+    vs.vsFlags[1] = instanceColors ? 1.0f : 0.0f;
     sg_apply_uniforms(UB_vs_params, &SG_RANGE(vs));
 
-    fs_params_t fs;
-    memset(&fs, 0, sizeof(fs));
-    TriColor color = tri_color_rgb(1, 1, 1), emissive = tri_color_rgb(0, 0, 0);
-    bool flat = false;
-    switch (m->materialType) {
-    case TRI_MESH_BASIC_MATERIAL: color = ((TriMeshBasicMaterial*)m)->color; break;
-    case TRI_MESH_LAMBERT_MATERIAL: {
-        TriMeshLambertMaterial* lm = (TriMeshLambertMaterial*)m;
-        color = lm->color;
-        emissive = tri_color_multiply_scalar(lm->emissive, lm->emissiveIntensity);
-        break;
+    fs_material_t fm;
+    memset(&fm, 0, sizeof(fm));
+    TriColor emissive = tri_color_multiply_scalar(mv.emissive, mv.emissiveIntensity);
+    tri__set4(fm.diffuse, mv.color.r, mv.color.g, mv.color.b, m->transparent ? m->opacity : 1.0f);
+    tri__set4(fm.emissive, emissive.r, emissive.g, emissive.b, 0);
+    tri__set4(fm.specular, mv.specular.r, mv.specular.g, mv.specular.b, fmaxf(mv.shininess, 1e-4f));
+    tri__set4(fm.pbr, mv.roughness, mv.metalness, mv.aoMapIntensity, mv.envMapIntensity);
+    tri__set4(fm.maps0, has[0], has[1], has[2], has[3]);
+    tri__set4(fm.maps1, has[4], has[5], 0, m->alphaTest);
+    tri__set4(fm.shading, mv.normalScale.x, mv.normalScale.y, m->flatShading ? 1.0f : 0.0f, (float)m->side);
+    bool toScreen = ctx->toScreen;
+    float toneMapping = (toScreen && m->toneMapped) ? tri__tone_mapping_id(r->toneMapping) : 0;
+    bool srgbOut = toScreen && r->outputColorSpace == TRI_SRGB_COLOR_SPACE;
+    tri__set4(fm.output0, col ? 1.0f : 0.0f, toneMapping, r->toneMappingExposure, srgbOut ? 1.0f : 0.0f);
+    if (ctx->scene && ctx->scene->fog.type != TRI_FOG_NONE && m->fog) {
+        TriFog* f = &ctx->scene->fog;
+        TriColor fc = f->color;
+        if (srgbOut) fc = tri_color_rgb(tri_linear_to_srgb(fc.r), tri_linear_to_srgb(fc.g), tri_linear_to_srgb(fc.b));
+        tri__set4(fm.fogColor, fc.r, fc.g, fc.b, (float)f->type);
+        tri__set4(fm.fogParams, f->near, f->far, f->density, 0);
     }
-    case TRI_MESH_PHONG_MATERIAL: {
-        TriMeshPhongMaterial* pm = (TriMeshPhongMaterial*)m;
-        color = pm->color;
-        emissive = tri_color_multiply_scalar(pm->emissive, pm->emissiveIntensity);
-        fs.specular[0] = pm->specular.r;
-        fs.specular[1] = pm->specular.g;
-        fs.specular[2] = pm->specular.b;
-        fs.specular[3] = fmaxf(pm->shininess, 1e-4f); /* three.js clamps the same way */
-        break;
+    if (prog->desc->uniform_blocks[UB_fs_material].stage != SG_SHADERSTAGE_NONE) sg_apply_uniforms(UB_fs_material, &SG_RANGE(fm));
+    if (prog->desc->uniform_blocks[UB_fs_lights].stage != SG_SHADERSTAGE_NONE) {
+        const fs_lights_t* lights = mesh->receiveShadow ? &in->lights : &in->lightsNoShadow;
+        sg_apply_uniforms(UB_fs_lights, &SG_RANGE(*lights));
     }
-    case TRI_MESH_NORMAL_MATERIAL: flat = ((TriMeshNormalMaterial*)m)->flatShading; break;
-    default: break;
-    }
-    fs.diffuse[0] = color.r;
-    fs.diffuse[1] = color.g;
-    fs.diffuse[2] = color.b;
-    fs.diffuse[3] = m->transparent ? m->opacity : 1.0f; /* three.js opaque_fragment */
-    fs.emissive[0] = emissive.r;
-    fs.emissive[1] = emissive.g;
-    fs.emissive[2] = emissive.b;
-    memcpy(fs.ambientLightColor, r->lights.ambient, sizeof(float) * 3);
-    memcpy(fs.dirLightDirection, r->lights.dirDirection, sizeof(fs.dirLightDirection));
-    memcpy(fs.dirLightColor, r->lights.dirColor, sizeof(fs.dirLightColor));
-    memcpy(fs.pointLightPosition, r->lights.pointPosition, sizeof(fs.pointLightPosition));
-    memcpy(fs.pointLightColor, r->lights.pointColor, sizeof(fs.pointLightColor));
-    memcpy(fs.pointLightParams, r->lights.pointParams, sizeof(fs.pointLightParams));
-    fs.params[0] = (float)r->lights.dirCount;
-    fs.params[1] = (float)r->lights.pointCount;
-    fs.params[2] = (float)m->side;
-    fs.params[3] = flat ? 1.0f : 0.0f;
-    sg_apply_uniforms(UB_fs_params, &SG_RANGE(fs));
 
-    sg_draw(start, count, 1);
-    r->info.calls++;
-    r->info.triangles += count / 3;
+    sg_draw(start, count, instances);
+    in->info.calls++;
+    in->info.triangles += count / 3 * instances;
 }
+
+/* Background: a textured scene.background (equirectangular). Colors are drawn by
+   the pass clear, like three.js. */
+static void tri__draw_background(TriRenderer* r, TriScene* scene, const TriCamera* camera, bool toScreen) {
+    TriRendererInternal* in = TRI_R(r);
+    TriTexture* t = scene->backgroundTexture;
+    sg_view view;
+    sg_sampler smp;
+    if (!tri__texture_binding(in, t, &view, &smp)) return;
+    TriPipelineKey key;
+    memset(&key, 0, sizeof(key));
+    key.program = TRI_PROGRAM_BACKGROUND;
+    key.cull = SG_CULLMODE_NONE;
+    key.depthCompare = SG_COMPAREFUNC_ALWAYS;
+    key.depthWrite = 0;
+    key.colorWrite = 1;
+    key.indexType = SG_INDEXTYPE_NONE;
+    key.colorItemSize = 4;
+    tri__pass_key(in, &key);
+    sg_apply_pipeline(tri__get_pipeline(in, &key));
+    sg_bindings bind = { 0 };
+    bind.vertex_buffers[0] = in->fullscreenBuffer;
+    bind.views[VIEW_equirectMap] = view;
+    bind.samplers[SMP_equirectSampler] = smp;
+    bind.views[VIEW_cubeMap] = in->cubeView;
+    bind.samplers[SMP_cubeSampler] = in->linearSampler;
+    sg_apply_bindings(&bind);
+    /* inverse of (projection * view rotation) */
+    TriMatrix4 rot = camera->matrixWorldInverse;
+    rot.elements[12] = rot.elements[13] = rot.elements[14] = 0;
+    TriMatrix4 vp = tri_mat4_multiply(&camera->projectionMatrix, &rot);
+    bg_vs_params_t vs;
+    TriMatrix4 inv = tri_mat4_invert(&vp);
+    tri__copy_mat4(vs.inverseViewProjection, &inv);
+    sg_apply_uniforms(UB_bg_vs_params, &SG_RANGE(vs));
+    bg_fs_params_t fs;
+    memset(&fs, 0, sizeof(fs));
+    tri__set4(fs.bgParams, 0, scene->backgroundIntensity, 0, 0);
+    bool srgbOut = toScreen && r->outputColorSpace == TRI_SRGB_COLOR_SPACE;
+    tri__set4(fs.bgOutput, toScreen ? tri__tone_mapping_id(r->toneMapping) : 0, r->toneMappingExposure, srgbOut ? 1.0f : 0.0f, 0);
+    sg_apply_uniforms(UB_bg_fs_params, &SG_RANGE(fs));
+    sg_draw(0, 3, 1);
+    in->info.calls++;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Shadows (three.js WebGLShadowMap, PCF)                                      */
+/* -------------------------------------------------------------------------- */
+
+static void tri__collect_casters(TriRendererInternal* in, TriObject3D* o) {
+    if (!o->visible) return;
+    if (tri__is_mesh(o) && o->castShadow) {
+        TriMesh* mesh = (TriMesh*)o;
+        if (mesh->geometry && mesh->material && mesh->material->visible) {
+            TriRenderItem item = { mesh, mesh->material, TRI_KIND_DEPTH, 0, o->renderOrder, in->itemOrder++ };
+            tri__push_item(&in->opaque, &in->opaqueCount, &in->opaqueCap, item);
+        }
+    }
+    for (int i = 0; i < o->childrenCount; i++) tri__collect_casters(in, o->children[i]);
+}
+
+static void tri__update_shadow_camera(TriShadowLight* sl) {
+    TriLight* light = sl->light;
+    TriLightShadow* shadow = sl->shadow;
+    TriCamera* cam = shadow->camera;
+    TriObject3D* target = light->objectType == TRI_SPOT_LIGHT ? ((TriSpotLight*)light)->target : ((TriDirectionalLight*)light)->target;
+    if (light->objectType == TRI_SPOT_LIGHT && cam->objectType == TRI_PERSPECTIVE_CAMERA) {
+        /* SpotLightShadow.updateMatrices */
+        TriSpotLight* spot = (TriSpotLight*)light;
+        TriPerspectiveCamera* pc = (TriPerspectiveCamera*)cam;
+        float fov = tri_rad_to_deg(2 * spot->angle * shadow->focus);
+        float aspect = shadow->mapSize.x / shadow->mapSize.y;
+        float far = spot->distance > 0 ? spot->distance : pc->far;
+        if (fov != pc->fov || aspect != pc->aspect || far != pc->far) {
+            pc->fov = fov;
+            pc->aspect = aspect;
+            pc->far = far;
+            tri_camera_update_projection_matrix(pc);
+        }
+    }
+    TriVector3 lightPos = tri_vec3_set_from_matrix_position(&light->matrixWorld);
+    cam->position = lightPos;
+    TriVector3 t = tri__target_position(target);
+    tri_object3d_look_at(cam, t.x, t.y, t.z);
+    tri_object3d_update_matrix_world(cam, false);
+    TriMatrix4 projScreen = tri_mat4_multiply(&cam->projectionMatrix, &cam->matrixWorldInverse);
+    TriMatrix4 bias = tri_mat4_identity();
+    bias.elements[0] = 0.5f; bias.elements[5] = 0.5f; bias.elements[10] = 0.5f;
+    bias.elements[12] = 0.5f; bias.elements[13] = 0.5f; bias.elements[14] = 0.5f;
+    shadow->matrix = tri_mat4_multiply(&bias, &projScreen);
+}
+
+static void tri__render_shadows(TriRenderer* r, TriObject3D* scene) {
+    TriRendererInternal* in = TRI_R(r);
+    bool update = r->shadowMap.autoUpdate || r->shadowMap.needsUpdate;
+    for (int s = 0; s < in->shadowCount; s++) {
+        TriShadowLight* sl = &in->shadowLights[s];
+        TriLightShadow* shadow = sl->shadow;
+        int w = (int)shadow->mapSize.x, h = (int)shadow->mapSize.y;
+        if (!shadow->map) {
+            TriRenderTargetOptions o = { 0 };
+            o.format = TRI_DEPTH_FORMAT;
+            o.depthTexture = true;
+            shadow->map = tri_render_target_new(w, h, &o);
+        } else {
+            tri_render_target_set_size(shadow->map, w, h);
+        }
+        tri__update_shadow_camera(sl);
+        if (!update || !(shadow->autoUpdate || shadow->needsUpdate)) continue;
+        shadow->needsUpdate = false;
+
+        int savedOpaque = in->opaqueCount;
+        tri__collect_casters(in, scene);
+        bool savedViewportSet = in->viewportSet, savedScissorTest = in->scissorTest;
+        in->viewportSet = false;
+        in->scissorTest = false;
+        tri__begin_pass(in, shadow->map, true, tri_color_rgb(1, 1, 1), 1);
+        tri__apply_viewport(in);
+        TriDrawContext ctx = { shadow->camera, NULL, true, false };
+        for (int i = savedOpaque; i < in->opaqueCount; i++) tri__draw_item(r, &in->opaque[i], &ctx);
+        in->opaqueCount = savedOpaque;
+        in->viewportSet = savedViewportSet;
+        in->scissorTest = savedScissorTest;
+        tri__end_pass(in);
+    }
+    r->shadowMap.needsUpdate = false;
+
+    /* shadow uniforms */
+    for (int s = 0; s < in->shadowCount; s++) {
+        TriLightShadow* shadow = in->shadowLights[s].shadow;
+        tri__copy_mat4(in->lights.shadowMatrix[s], &shadow->matrix);
+        tri__set4(in->lights.shadowParams[s], shadow->bias, shadow->normalBias, shadow->radius, shadow->mapSize.x);
+        tri__set4(in->lights.shadowParams2[s], shadow->intensity, 0, 0, 0);
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* render()                                                                    */
+/* -------------------------------------------------------------------------- */
 
 void tri_renderer_render(TriRenderer* r, void* sceneArg, void* cameraArg) {
     TriObject3D* scene = tri__as_object3d(sceneArg, "tri_renderer_render");
     TriObject3D* camObj = tri__as_object3d(cameraArg, "tri_renderer_render");
     if (!scene || !camObj) return;
+    TriRendererInternal* in = TRI_R(r);
     if (!tri__is_camera(camObj)) {
         TRI_LOG_ERROR("tri_renderer_render: camera argument is not a camera");
         return;
     }
-    if (!r->gfxReady) {
+    if (!in->gfxReady) {
         TRI_LOG_ERROR("tri_renderer_render: call this from the animation loop (tri_renderer_set_animation_loop)");
         return;
     }
     TriCamera* camera = (TriCamera*)camObj;
+    TriScene* sceneObj = scene->objectType == TRI_SCENE ? (TriScene*)scene : NULL;
 
     /* update scene graph */
     if (scene->matrixWorldAutoUpdate) tri_object3d_update_matrix_world(scene, false);
     if (!camera->parent && camera->matrixWorldAutoUpdate) tri_object3d_update_matrix_world(camera, false);
 
     /* collect */
-    r->opaqueCount = 0;
-    r->transparentCount = 0;
-    r->itemOrder = 0;
-    memset(&r->lights, 0, sizeof(r->lights));
+    in->opaqueCount = 0;
+    in->transparentCount = 0;
+    in->itemOrder = 0;
+    in->shadowCount = 0;
+    in->dirCount = in->pointCount = in->spotCount = 0;
+    memset(&in->lights, 0, sizeof(in->lights));
     TriMatrix4 viewProj = tri_mat4_multiply(&camera->projectionMatrix, &camera->matrixWorldInverse);
     tri__project_object(r, scene, camera, &viewProj);
-    qsort(r->opaque, (size_t)r->opaqueCount, sizeof(TriRenderItem), tri__cmp_opaque);
-    qsort(r->transparent, (size_t)r->transparentCount, sizeof(TriRenderItem), tri__cmp_transparent);
+    tri__copy_mat4(in->lights.viewMatrixInverse, &camera->matrixWorld);
+    tri__set4(in->lights.lightCounts, (float)in->dirCount, (float)in->pointCount, (float)in->spotCount, 0);
+    if (in->opaqueCount > 1) qsort(in->opaque, (size_t)in->opaqueCount, sizeof(TriRenderItem), tri__cmp_opaque);
+    if (in->transparentCount > 1) qsort(in->transparent, (size_t)in->transparentCount, sizeof(TriRenderItem), tri__cmp_transparent);
 
-    /* begin the swapchain pass on the first render of the frame */
-    if (!r->passOpen) {
-        TriColor c = r->clearColor;
-        float a = r->clearAlpha;
-        if (scene->objectType == TRI_SCENE && ((TriScene*)scene)->hasBackground) {
-            c = ((TriScene*)scene)->background;
-            a = 1;
-        }
-        sg_pass pass = { 0 };
-        pass.action.colors[0].load_action = SG_LOADACTION_CLEAR;
-        /* the canvas is sRGB-encoded, like three.js's default output */
-        pass.action.colors[0].clear_value = (sg_color){ tri_linear_to_srgb(c.r), tri_linear_to_srgb(c.g), tri_linear_to_srgb(c.b), a };
-        pass.action.depth.load_action = SG_LOADACTION_CLEAR;
-        pass.action.depth.clear_value = 1.0f;
-        pass.swapchain = sglue_swapchain();
-        pass.label = "trident-swapchain";
-        sg_begin_pass(&pass);
-        r->passOpen = true;
+    /* shadow maps (each is its own pass) */
+    if (in->shadowCount > 0) tri__render_shadows(r, scene);
+    in->lightsNoShadow = in->lights;
+    for (int i = 0; i < TRI_MAX_DIR_LIGHTS; i++) in->lightsNoShadow.dirColor[i][3] = -1;
+    for (int i = 0; i < TRI_MAX_SPOT_LIGHTS; i++) in->lightsNoShadow.spotColor[i][3] = -1;
+
+    /* open the pass for the current target */
+    TriRenderTarget* target = in->currentTarget;
+    bool toScreen = target == NULL;
+    TriColor clearColor = in->clearColor;
+    float clearAlpha = in->clearAlpha;
+    if (sceneObj && sceneObj->hasBackground && !sceneObj->backgroundTexture) {
+        clearColor = sceneObj->background;
+        clearAlpha = 1;
     }
+    bool samePass = (toScreen && in->openPass == 1) || (!toScreen && in->openPass == 2 && in->openTarget == target);
+    if (r->autoClear || !samePass) tri__begin_pass(in, target, r->autoClear, clearColor, clearAlpha);
+    tri__apply_viewport(in);
 
-    for (int i = 0; i < r->opaqueCount; i++) tri__draw_item(r, &r->opaque[i], camera);
-    for (int i = 0; i < r->transparentCount; i++) tri__draw_item(r, &r->transparent[i], camera);
-    r->info.programs = TRI_PROG_COUNT;
-    r->info.pipelines = r->pipelineCount;
+    TriDrawContext ctx = { camera, sceneObj, false, toScreen };
+    if (sceneObj && sceneObj->backgroundTexture) tri__draw_background(r, sceneObj, camera, toScreen);
+    for (int i = 0; i < in->opaqueCount; i++) tri__draw_item(r, &in->opaque[i], &ctx);
+    for (int i = 0; i < in->transparentCount; i++) tri__draw_item(r, &in->transparent[i], &ctx);
+    in->info.programs = in->programCount;
+    in->info.pipelines = in->pipelineCount;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -475,49 +1402,50 @@ void tri_renderer_render(TriRenderer* r, void* sceneArg, void* cameraArg) {
 
 static void tri__renderer_frame(double timeMs) {
     TriRenderer* r = tri__renderer;
-    r->passOpen = false;
-    r->info.calls = 0;
-    r->info.triangles = 0;
-    if (r->loop) r->loop(timeMs, r->loopUser);
-    if (!r->passOpen) {
-        /* nothing rendered this frame: still present a cleared frame */
-        TriColor c = r->clearColor;
-        sg_pass pass = { 0 };
-        pass.action.colors[0].load_action = SG_LOADACTION_CLEAR;
-        pass.action.colors[0].clear_value = (sg_color){ tri_linear_to_srgb(c.r), tri_linear_to_srgb(c.g), tri_linear_to_srgb(c.b), r->clearAlpha };
-        pass.swapchain = sglue_swapchain();
-        sg_begin_pass(&pass);
+    TriRendererInternal* in = TRI_R(r);
+    in->screenPassDone = false;
+    in->openPass = 0;
+    in->openTarget = NULL;
+    in->info.calls = 0;
+    in->info.triangles = 0;
+    if (in->loop) in->loop(timeMs, in->loopUser);
+    if (in->openPass == 2) tri__end_pass(in);
+    if (!in->screenPassDone) {
+        /* nothing rendered to the screen this frame: still present a cleared frame */
+        tri__begin_pass(in, NULL, true, in->clearColor, in->clearAlpha);
     }
-    sg_end_pass();
+    tri__end_pass(in);
     sg_commit();
-    r->passOpen = false;
-    r->info.frame++;
+    in->info.frame++;
 }
 
 static void tri__renderer_shutdown(void) {
     TriRenderer* r = tri__renderer;
     if (!r) return;
     /* sg_shutdown() (called right after) releases every GPU resource */
-    r->gfxReady = false;
+    TRI_R(r)->gfxReady = false;
 }
 
 void tri_renderer_set_animation_loop(TriRenderer* r, TriAnimationCallback callback, void* user) {
-    r->loop = callback;
-    r->loopUser = user;
+    TriRendererInternal* in = TRI_R(r);
+    in->loop = callback;
+    in->loopUser = user;
     if (tri__app_running()) return;
     TriAppConfig config = { 0 };
-    config.width = r->width;
-    config.height = r->height;
-    config.highDpi = r->pixelRatio > 1.0f;
-    config.sampleCount = r->params.antialias ? 4 : 1;
-    config.title = r->title;
+    config.width = in->width;
+    config.height = in->height;
+    config.highDpi = in->pixelRatio > 1.0f;
+    config.sampleCount = in->params.antialias ? 4 : 1;
+    config.title = in->title;
     tri__app_run(&config, tri__gfx_init, tri__renderer_frame, tri__renderer_shutdown);
 }
 
 void tri_renderer_dispose(TriRenderer* r) {
     if (!r) return;
-    free(r->opaque);
-    free(r->transparent);
+    TriRendererInternal* in = TRI_R(r);
+    free(in->opaque);
+    free(in->transparent);
+    tri__free(in);
     if (tri__renderer == r) tri__renderer = NULL;
     tri__free(r);
 }

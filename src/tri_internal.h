@@ -13,6 +13,8 @@
 #define TRI_MAGIC_OBJECT3D 0x54524F42u /* 'TROB' */
 #define TRI_MAGIC_MATERIAL 0x54524D41u /* 'TRMA' */
 #define TRI_MAGIC_GEOMETRY 0x54524745u /* 'TRGE' */
+#define TRI_MAGIC_TEXTURE  0x54525458u /* 'TRTX' */
+#define TRI_MAGIC_TARGET   0x54525254u /* 'TRRT' */
 
 #define TRI_LOG_ERROR(...) (fprintf(stderr, "[trident] error: " __VA_ARGS__), fputc('\n', stderr))
 #define TRI_LOG_WARN(...)  (fprintf(stderr, "[trident] warning: " __VA_ARGS__), fputc('\n', stderr))
@@ -25,11 +27,25 @@ TriObject3D* tri__as_object3d(void* object, const char* func);
 TriMaterial* tri__as_material(void* material, const char* func);
 bool         tri__is_camera(const TriObject3D* object);
 bool         tri__is_light(const TriObject3D* object);
+bool         tri__is_mesh(const TriObject3D* object);
 /* Brings rotation and quaternion in sync, whichever changed last wins. */
 void         tri__sync_rotation(TriObject3D* object);
 
-/* GPU-side release of geometry buffers; implemented by the renderer. */
+/* GPU-side release; implemented by the renderer. */
 void tri__renderer_release_attribute(TriBufferAttribute* attr);
+void tri__renderer_release_texture(TriTexture* texture);
+void tri__renderer_release_render_target(TriRenderTarget* target);
+
+/* Textures (tri_texture.c) */
+TriTexture* tri__texture_new(void);
+uint16_t    tri__f32_to_f16(float f);
+float       tri__f16_to_f32(uint16_t h);
+size_t      tri__texel_size(const TriTexture* t); /* bytes per texel */
+int         tri__texture_channels(TriPixelFormat format);
+
+/* Files: resolves `path` against the asset root (the executable's directory on
+   desktop, the preloaded file system on the web) and reads it whole. */
+void* tri__read_file(const char* path, size_t* size);
 
 /* App layer (tri_app.c), wrapping sokol_app. */
 typedef struct TriAppConfig {
@@ -45,5 +61,7 @@ typedef void (*TriAppShutdown)(void);
 
 void tri__app_run(const TriAppConfig* config, TriAppGfxInit init, TriAppFrame frame, TriAppShutdown shutdown);
 bool tri__app_running(void);
+double tri__now_ms(void);                       /* monotonic milliseconds */
+void tri__app_show_stats(float fps, float ms);  /* desktop: shown in the window title */
 
 #endif

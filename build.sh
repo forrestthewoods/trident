@@ -34,7 +34,8 @@ echo "building libtrident ($MODE)"
 OBJS=()
 for src in src/*.c; do
     obj="$OUT/obj/$(basename "${src%.c}").o"
-    if [ "$(basename "$src")" = "tri_sokol.c" ]; then
+    case "$(basename "$src")" in tri_sokol.c|tri_vendor_*.c) vendored=1 ;; *) vendored=0 ;; esac
+    if [ "$vendored" = 1 ]; then
         # vendored third-party code: compile without our warning flags
         $CC -std=c11 $OPT -Isrc -Ithird_party/sokol $SOKOL_FLAGS -c "$src" -o "$obj"
     else
@@ -50,4 +51,7 @@ for dir in examples/*/; do
     echo "building $name"
     $CC $CFLAGS "$dir"main.c "$OUT/libtrident.a" $LIBS -o "$OUT/$name"
 done
+# examples open assets relative to the executable (see src/tri_file.c)
+rm -rf "$OUT/assets"
+cp -R assets "$OUT/assets"
 echo "done: $OUT/"
