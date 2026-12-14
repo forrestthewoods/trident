@@ -889,8 +889,6 @@ static void post_set_mat4(const char* name, const TriMatrix4* m) {
 #define AE_REFERENCE (-5.5f)
 
 static void build_post(void) {
-    const char* taaParam = tri_url_search_param("taa");
-    if (taaParam && atoi(taaParam) == 0) useTaa = false;
     if (useTaa) {
         taaMaterial = tri_shader_material_new(&tri_shader_al_taa);
         taaMaterial->toneMapped = false;
@@ -1073,7 +1071,10 @@ int main(void) {
 
     const char* postParam = tri_url_search_param("post");   /* post=0: the renderer's own HDR output and effects */
     usePost = !(postParam && strcmp(postParam, "0") == 0);
-    renderer = tri_renderer_new(&(TriRendererParameters){ .antialias = true,
+    const char* taaParam = tri_url_search_param("taa");
+    if (taaParam && atoi(taaParam) == 0) useTaa = false;
+    /* with the post pass the canvas only receives a full-screen quad: TAA smooths the edges */
+    renderer = tri_renderer_new(&(TriRendererParameters){ .antialias = !(usePost && useTaa),
                                                          .outputBufferType = usePost ? TRI_UNSIGNED_BYTE_TYPE : TRI_HALF_FLOAT_TYPE });
     /* phones: cap the pixel ratio, the scene is fill-rate heavy */
     tri_renderer_set_pixel_ratio(renderer, fminf(tri_window_device_pixel_ratio(), 1.5f));
