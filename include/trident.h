@@ -1646,6 +1646,10 @@ typedef struct TriAutoExposurePass {
     struct TriAutoExposureState* _state;
 } TriAutoExposurePass;
 TriAutoExposurePass* tri_auto_exposure_pass_new(void);
+/* Meter and adapt only, for a custom final pass: returns a 1x1 float texture whose red channel
+   is the adapted average log2 luminance (exposure = key * exp2(compensation - r)).
+   deltaTime in seconds, or 0 to measure it. The renderer's target is restored. */
+TriTexture* tri_auto_exposure_pass_meter(TriAutoExposurePass* pass, TriRenderer* renderer, TriTexture* input, double deltaTime);
 
 /* OutputPass: tone mapping and output color space conversion of the renderer's settings. */
 typedef struct TriOutputPass {

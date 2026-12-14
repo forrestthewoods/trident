@@ -33,14 +33,9 @@ static void tri__ae_draw(TriAutoExposureState* s, TriRenderer* renderer, TriShad
     tri_full_screen_quad_render(s->quad, renderer);
 }
 
-static void tri__ae_render(TriPass* pass, TriRenderer* renderer, TriRenderTarget* writeBuffer, TriRenderTarget* readBuffer,
-                           double deltaTime, bool maskActive) {
-    (void)maskActive;
-    TriAutoExposurePass* p = (TriAutoExposurePass*)pass;
+/* steps 1 and 2: meter `input`, adapt; returns the 1x1 target holding the adapted log2 average */
+static TriTexture* tri__ae_meter(TriAutoExposurePass* p, TriRenderer* renderer, TriTexture* input, double deltaTime) {
     TriAutoExposureState* s = p->_state;
-    bool oldAutoClear = renderer->autoClear;
-    renderer->autoClear = false;
-
     /* time step: the renderer's effect chain passes no delta, so measure it */
     double now = tri_performance_now();
     float dt = deltaTime > 0 ? (float)deltaTime : (s->primed ? (float)((now - s->lastTime) / 1000.0) : 0.0f);
@@ -49,7 +44,7 @@ static void tri__ae_render(TriPass* pass, TriRenderer* renderer, TriRenderTarget
     s->lastTime = now;
 
     /* 1. meter */
-    tri_shader_material_set_texture(s->luminance, "tDiffuse", readBuffer->texture);
+    tri_shader_material_set_texture(s->luminance, "tDiffuse", input);
     tri_shader_material_set_float(s->luminance, "centerWeight", p->centerWeight);
     tri__ae_draw(s, renderer, s->luminance, s->levels[0]);
     for (int i = 1; i < TRI_AE_LEVELS; i++) {
@@ -73,10 +68,31 @@ static void tri__ae_render(TriPass* pass, TriRenderer* renderer, TriRenderTarget
     s->current = next;
     s->primed = true;
     p->reset = false;
+    return s->adapted[next]->texture;
+}
+
+TriTexture* tri_auto_exposure_pass_meter(TriAutoExposurePass* p, TriRenderer* renderer, TriTexture* input, double deltaTime) {
+    TriRenderTarget* oldTarget = tri_renderer_get_render_target(renderer);
+    bool oldAutoClear = renderer->autoClear;
+    renderer->autoClear = false;
+    TriTexture* t = tri__ae_meter(p, renderer, input, deltaTime);
+    renderer->autoClear = oldAutoClear;
+    tri_renderer_set_render_target(renderer, oldTarget);
+    return t;
+}
+
+static void tri__ae_render(TriPass* pass, TriRenderer* renderer, TriRenderTarget* writeBuffer, TriRenderTarget* readBuffer,
+                           double deltaTime, bool maskActive) {
+    (void)maskActive;
+    TriAutoExposurePass* p = (TriAutoExposurePass*)pass;
+    TriAutoExposureState* s = p->_state;
+    bool oldAutoClear = renderer->autoClear;
+    renderer->autoClear = false;
+    TriTexture* adapted = tri__ae_meter(p, renderer, readBuffer->texture, deltaTime);
 
     /* 3. apply */
     tri_shader_material_set_texture(s->apply, "tDiffuse", readBuffer->texture);
-    tri_shader_material_set_texture(s->apply, "tAdapted", s->adapted[next]->texture);
+    tri_shader_material_set_texture(s->apply, "tAdapted", adapted);
     tri_shader_material_set_float(s->apply, "key", p->key);
     tri_shader_material_set_float(s->apply, "compensation", p->compensation);
     s->quad->mesh->material = (TriMaterial*)s->apply;

@@ -26,6 +26,7 @@ uniform vec2 nearFar;
 uniform float reflections;      // 0 turns wet-floor reflections off
 uniform float contrast;         // display-space S-curve amount
 uniform float saturation;
+uniform float frame;            // 1: the lens's rounded, dark-edged frame
 uniform vec3 whiteBalance;      // per-channel gain before tone mapping
 uniform vec4 basinMin;          // the drained pool: xyz min corner, w: algae strength
 uniform vec3 basinMax;
@@ -35,6 +36,8 @@ uniform vec4 wetMin1;
 uniform vec3 wetMax1;
 uniform sampler2D tFog;          // fogTerms at half resolution
 uniform vec2 fogTexel;
+uniform sampler2D tAdapted;      // 1x1: the eye's adapted average log2 luminance
+uniform vec4 autoExposure;       // x: log2 luminance that keeps the base exposure, y: strength, z: max EV, w: debug
 varying vec2 vUv;
 
 #define STEPS 20

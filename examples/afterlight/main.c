@@ -44,6 +44,7 @@ static bool contentMissing;
 static bool usePost = true;
 static TriRenderTarget* sceneTarget;
 static TriShaderMaterial* postMaterial;
+static TriAutoExposurePass* eye;   /* meters the HDR scene; the post pass applies it */
 static TriFullScreenQuad* postQuad;
 static TriRenderTarget* fogTarget;        /* sun shafts at half resolution */
 static TriShaderMaterial* fogMaterial;
@@ -57,7 +58,7 @@ static TriVector3 playerVelocity;
 static bool playerOnFloor;
 static double titleTime;
 static float exposureEV = 0;
-static float sunStrength = 1.6f;   /* with the post pass; Afterlight's radiance times this */
+static float sunStrength = 2.0f;   /* with the post pass; Afterlight's radiance times this */
 static bool resumeHovered;
 static bool posed;   /* pose= URL knob: hold still for screenshots */
 
@@ -185,7 +186,7 @@ static const float GRID_ORIGIN[3] = { -14.95f, -2.91f, -31.9f };
 static float* probes;        /* [z][y][x][side][rgb], decoded */
 static uint8_t* probeValid;  /* probes buried in walls are black: skipped when blending */
 static float outsideIrradiance[6][3];
-static float giScale = 0.5f;
+static float giScale = 0.6f;
 static float giTint[3] = { 0.65f, 1.0f, 1.7f };   /* the bake reads warm next to Afterlight's grade */
 static bool useVertexColors = true;
 static const char* colorParam;   /* gi= URL knob, for checking the baked light against the sun */ /* the yard is outside the grid: one ambient cube for it */
@@ -858,6 +859,8 @@ static void post_set_mat4(const char* name, const TriMatrix4* m) {
     tri_shader_material_set_mat4(fogMaterial, name, m);
 }
 
+#define AE_REFERENCE (-5.5f)
+
 static void build_post(void) {
     postMaterial = tri_shader_material_new(&tri_shader_al_post);
     postQuad = tri_full_screen_quad_new(postMaterial);
@@ -869,7 +872,7 @@ static void build_post(void) {
     post_set_vec3("sunDir", dir);
     float k = sunStrength;
     post_set_vec3("sunColor", tri_vec3(15.8f * k, 8.29f * k, 3.48f * k));
-    float haze = 0.35f, wb[3] = { 0.88f, 1.0f, 1.15f };
+    float haze = 0.2f, wb[3] = { 0.80f, 1.0f, 1.32f };
     const char* hz = tri_url_search_param("haze");
     if (hz) haze = (float)atof(hz);
     const char* wbParam = tri_url_search_param("wb");
@@ -886,13 +889,23 @@ static void build_post(void) {
     post_set_vec3("wetMax0", tri_vec3(5.5f, 0.12f, 17.5f));
     tri_shader_material_set_vec4(postMaterial, "wetMin1", tri_vec4(-11.5f, -2.95f, -12.5f, 0.9f * wetK));
     post_set_vec3("wetMax1", tri_vec3(-1.5f, -2.45f, 12.5f));
-    float knob[11] = { 0.0024f, 30.0f, 0.10f, 0.006f, 0.55f, 0.012f, 0.035f, 1.0f, 1.0f, 0.3f, 1.0f };
-    const char* names[11] = { "density", "maxDistance", "distortion", "fringe", "vignette", "flare", "grain", "shafts", "reflections",
-                              "contrast", "saturation" };
-    for (int i = 0; i < 11; i++) {
+    float knob[12] = { 0.0024f, 30.0f, 0.10f, 0.006f, 0.55f, 0.012f, 0.035f, 1.0f, 1.0f, 0.15f, 1.1f, 1.0f };
+    const char* names[12] = { "density", "maxDistance", "distortion", "fringe", "vignette", "flare", "grain", "shafts", "reflections",
+                              "contrast", "saturation", "frame" };
+    for (int i = 0; i < 12; i++) {
         const char* v = tri_url_search_param(names[i]);
         post_set_float(names[i], v ? (float)atof(v) : knob[i]);
     }
+    /* ae=reference,strength,maxEV[,debug]: views darker than the reference log2 luminance
+       are brightened by strength * the difference (in stops), up to maxEV */
+    float ae[4] = { AE_REFERENCE, 0.5f, 1.0f, 0.0f };
+    const char* aeParam = tri_url_search_param("ae");
+    if (aeParam) sscanf(aeParam, "%f,%f,%f,%f", &ae[0], &ae[1], &ae[2], &ae[3]);
+    tri_shader_material_set_vec4(postMaterial, "autoExposure", tri_vec4(ae[0], ae[1], ae[2], ae[3]));
+    eye = tri_auto_exposure_pass_new();
+    eye->centerWeight = 0.6f;
+    eye->speedUp = 1.5f;
+    eye->speedDown = 0.8f;
 }
 
 /* scene -> HDR target with depth, then one full-screen pass to the canvas */
@@ -933,6 +946,7 @@ static void render_post(float delta) {
     tri_full_screen_quad_render(fogQuad, renderer);
     tri_renderer_set_render_target(renderer, NULL);
     tri_shader_material_set_texture(postMaterial, "tFog", fogTarget->texture);
+    tri_shader_material_set_texture(postMaterial, "tAdapted", tri_auto_exposure_pass_meter(eye, renderer, sceneTarget->texture, delta));
     tri_full_screen_quad_render(postQuad, renderer);
 }
 
