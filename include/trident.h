@@ -969,6 +969,10 @@ typedef struct TriLightShadow {
     float            intensity;   /* default 1 */
     float            focus;       /* spot lights, default 1 */
     int              blurSamples; /* VSMShadowMap blur taps, default 8 */
+    float            lightSize;   /* PCSS: angular diameter in radians for directional lights (the sun
+                                     is ~0.0093), emitter width in world units for spot lights;
+                                     default 0.02 */
+    float            maxRadius;   /* PCSS: largest filter radius in shadow-map texels, default 24 */
     bool             autoUpdate;  /* default true */
     bool             needsUpdate;
     TriMatrix4       matrix;      /* world -> shadow map, updated by the renderer */
@@ -1063,6 +1067,10 @@ typedef enum TriShadowMapType {
     TRI_PCF_SHADOW_MAP = 1,
     TRI_PCF_SOFT_SHADOW_MAP = 2, /* deprecated in three.js; treated as PCF */
     TRI_VSM_SHADOW_MAP = 3,
+    /* trident addition (three.js has no built-in PCSS): percentage-closer soft shadows. A blocker
+       search sets the filter size per pixel, so contact shadows stay sharp and widen with
+       distance from the caster. The light's size is shadow.lightSize. */
+    TRI_PCSS_SHADOW_MAP = 100,
 } TriShadowMapType;
 
 typedef struct TriRendererParameters {

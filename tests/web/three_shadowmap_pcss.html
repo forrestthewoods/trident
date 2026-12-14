@@ -1,0 +1,127 @@
+<!doctype html>
+<!-- Reference: examples/shadowmap_pcss with the real three.js. three.js has no PCSS shadow type,
+     so this page patches the BasicShadowMap getShadow() (raw depth texture) with the same
+     algorithm trident uses: 16-tap Vogel blocker search, similar-triangle penumbra, 16-tap PCF
+     (hardware bilinear comparison emulated with four depth reads). -->
+<html><head><meta charset="utf-8"><title>three.js reference: shadowmap_pcss</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}</style></head>
+<body>
+<script type="importmap">{ "imports": { "three": "./three/three.module.js" } }</script>
+<script type="module">
+import * as THREE from 'three';
+const qs = new URLSearchParams(location.search);
+const fixedStep = Number(qs.get('fixedStep') || 0), stopFrame = Number(qs.get('stopFrame') || 0);
+let frame = 0;
+
+// shadow settings (same as the C example)
+const LIGHT_SIZE = Math.fround( 0.06 ), MAX_RADIUS = 20, MAP_SIZE = 1024;
+const S = { left: - 8, right: 8, near: 1, far: 30 };
+const PCSS_SCALE = Math.fround( ( S.far - S.near ) * 2 * Math.fround( Math.tan( LIGHT_SIZE * 0.5 ) ) / ( S.right - S.left ) );
+const MAX_UV = Math.fround( MAX_RADIUS / MAP_SIZE );
+
+const PCSS = /* glsl */`
+float pcssIGN( vec2 position ) { return fract( 52.9829189 * fract( dot( position, vec2( 0.06711056, 0.00583715 ) ) ) ); }
+vec2 pcssVogel( int sampleIndex, int samplesCount, float phi ) {
+  const float goldenAngle = 2.399963229728653;
+  float r = sqrt( ( float( sampleIndex ) + 0.5 ) / float( samplesCount ) );
+  float theta = float( sampleIndex ) * goldenAngle + phi;
+  return vec2( cos( theta ), sin( theta ) ) * r;
+}
+float pcssCompare( sampler2D m, vec2 uv, float z, vec2 size ) {
+  vec2 st = uv * size - 0.5;
+  vec2 i = floor( st ); vec2 f = st - i;
+  vec2 t = 1.0 / size;
+  vec2 b = ( i + 0.5 ) * t;
+  float s00 = step( z, texture2D( m, b ).r );
+  float s10 = step( z, texture2D( m, b + vec2( t.x, 0.0 ) ).r );
+  float s01 = step( z, texture2D( m, b + vec2( 0.0, t.y ) ).r );
+  float s11 = step( z, texture2D( m, b + t ).r );
+  return mix( mix( s00, s10, f.x ), mix( s01, s11, f.x ), f.y );
+}
+float getShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowIntensity, float shadowBias, float shadowRadius, vec4 shadowCoord ) {
+  float shadow = 1.0;
+  shadowCoord.xyz /= shadowCoord.w;
+  shadowCoord.z += shadowBias;
+  bool inFrustum = shadowCoord.x >= 0.0 && shadowCoord.x <= 1.0 && shadowCoord.y >= 0.0 && shadowCoord.y <= 1.0;
+  if ( inFrustum && shadowCoord.z <= 1.0 ) {
+    float texel = 1.0 / shadowMapSize.x;
+    float phi = pcssIGN( gl_FragCoord.xy ) * PI2;
+    float blockerSum = 0.0, blockers = 0.0;
+    for ( int i = 0; i < 16; i ++ ) {
+      float d = texture2D( shadowMap, shadowCoord.xy + pcssVogel( i, 16, phi ) * ${MAX_UV.toFixed( 9 )} ).r;
+      if ( d < shadowCoord.z ) { blockerSum += d; blockers += 1.0; }
+    }
+    if ( blockers >= 0.5 ) {
+      float blocker = blockerSum / blockers;
+      float penumbra = ${PCSS_SCALE.toFixed( 9 )} * ( shadowCoord.z - blocker );
+      float radius = clamp( penumbra, texel, ${MAX_UV.toFixed( 9 )} );
+      float sum = 0.0;
+      for ( int i = 0; i < 16; i ++ ) sum += pcssCompare( shadowMap, shadowCoord.xy + pcssVogel( i, 16, phi + 1.7 ) * radius, shadowCoord.z, shadowMapSize );
+      shadow = sum / 16.0;
+    }
+  }
+  return mix( 1.0, shadow, shadowIntensity );
+}
+float getShadowBasicUnused( sampler2D shadowMap, vec2 shadowMapSize, float shadowIntensity, float shadowBias, float shadowRadius, vec4 shadowCoord ) {`;
+{
+  const chunk = THREE.ShaderChunk.shadowmap_pars_fragment;
+  // the BasicShadowMap getShadow() is the last sampler2D overload (after VSM's)
+  const sig = 'float getShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowIntensity, float shadowBias, float shadowRadius, vec4 shadowCoord ) {';
+  const fn = chunk.lastIndexOf( sig );
+  if ( fn < 0 || chunk.indexOf( 'float depth = texture2D( shadowMap, shadowCoord.xy ).r;', fn ) < 0 ) throw new Error( 'shadow chunk layout changed' );
+  THREE.ShaderChunk.shadowmap_pars_fragment = chunk.slice( 0, fn ) + PCSS + chunk.slice( fn + sig.length );
+}
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color( 0xcfd8e0 );
+const camera = new THREE.PerspectiveCamera( 45, window.innerWidth / window.innerHeight, 0.1, 100 );
+camera.position.set( 6, 6, 10 );
+camera.lookAt( 0, 0.8, 0 );
+const renderer = new THREE.WebGLRenderer( { preserveDrawingBuffer: true } );
+renderer.setSize( window.innerWidth, window.innerHeight );
+renderer.setAnimationLoop( animate );
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.BasicShadowMap;
+document.body.appendChild( renderer.domElement );
+
+scene.add( new THREE.HemisphereLight( 0xdde8ff, 0x606060, 1.0 ) );
+const sun = new THREE.DirectionalLight( 0xfff4e0, 3 );
+sun.position.set( - 5, 10, - 6 );
+sun.castShadow = true;
+Object.assign( sun.shadow.camera, { left: - 8, right: 8, top: 8, bottom: - 8, near: 1, far: 30 } );
+sun.shadow.mapSize.set( MAP_SIZE, MAP_SIZE );
+sun.shadow.bias = - 0.0005;
+scene.add( sun );
+
+const floor = new THREE.Mesh( new THREE.PlaneGeometry( 20, 20, 1, 1 ), new THREE.MeshStandardMaterial( { color: 0xe8e4dc } ) );
+floor.rotation.x = - Math.PI / 2;
+floor.receiveShadow = true;
+scene.add( floor );
+
+const pillarMat = new THREE.MeshStandardMaterial( { color: 0x8899aa, roughness: 0.5 } );
+for ( let i = 0; i < 3; i ++ ) {
+  const p = new THREE.Mesh( new THREE.BoxGeometry( 0.4, 3.0, 0.4, 1, 1, 1 ), pillarMat );
+  p.position.set( - 3 + i * 1.2, 1.5, - 2.5 );
+  p.castShadow = true; p.receiveShadow = true;
+  scene.add( p );
+}
+const ballMat = new THREE.MeshStandardMaterial( { color: 0xd07a4a, roughness: 0.35 } );
+const ball = new THREE.SphereGeometry( 0.45, 32, 16, 0, Math.PI * 2, 0, Math.PI );
+const spheres = [];
+for ( let i = 0; i < 5; i ++ ) {
+  const s = new THREE.Mesh( ball, ballMat );
+  s.position.set( - 2 + i * 1.3, 1, 1.2 );
+  s.castShadow = true;
+  scene.add( s ); spheres.push( s );
+}
+
+function animate( time ) {
+  if ( stopFrame && frame >= stopFrame ) return;
+  if ( fixedStep ) time = frame * fixedStep;
+  const t = Math.fround( time / 1000 );
+  for ( let i = 0; i < 5; i ++ ) spheres[ i ].position.y = 0.6 + i * 0.45 + 0.3 * Math.sin( t * 1.3 + i );
+  renderer.render( scene, camera );
+  if ( ++ frame === stopFrame ) window.triStopped = true;
+}
+</script>
+</body></html>

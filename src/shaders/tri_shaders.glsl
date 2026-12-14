@@ -195,7 +195,9 @@ layout(binding=2) uniform fs_lights {
     vec4 spotParams[MAX_SPOT_LIGHTS];             // x: distance, y: decay, z: coneCos, w: penumbraCos
     mat4 shadowMatrix[MAX_SHADOWS];               // world -> shadow map uv/depth
     vec4 shadowParams[MAX_SHADOWS];               // x: bias, y: normalBias, z: radius, w: mapSize
-    vec4 shadowParams2[MAX_SHADOWS];              // x: intensity, y: 1 for VSMShadowMap
+    vec4 shadowParams2[MAX_SHADOWS];              // x: intensity, y: 1 VSM, 2 PCSS
+    vec4 pcssParams[MAX_SHADOWS];                 // x: penumbra scale, y: max radius (uv), z: 1 perspective, w: 1 / near
+    vec4 pcssParams2[MAX_SHADOWS];                // x: near, y: far
 };
 
 layout(binding=0) uniform texture2D map;
@@ -227,6 +229,8 @@ layout(binding=7) uniform sampler dfgSampler;
 layout(binding=8) uniform sampler shadowSampler;
 layout(binding=10) uniform sampler vsmSampler;
 layout(binding=11) uniform sampler lightMapSampler;
+@sampler_type shadowRawSampler nonfiltering
+layout(binding=12) uniform sampler shadowRawSampler;
 
 in vec3 vNormal;
 in vec3 vViewPosition;
@@ -337,6 +341,50 @@ vec2 sampleVSM(int index, vec2 uv) {
     return texture(sampler2D(shadowVSM1, vsmSampler), uv).rg;
 }
 
+// PCSS: raw depth reads for the blocker search (nearest, no comparison)
+float sampleBlockerDepth(int index, vec2 uv) {
+    if (index == 0) return texture(sampler2D(shadowMap0, shadowRawSampler), uv).r;
+    return texture(sampler2D(shadowMap1, shadowRawSampler), uv).r;
+}
+
+float shadowLinearDepth(int index, float d) {
+    // perspective depth (GL, 0..1) -> view distance
+    float n = pcssParams2[index].x, f = pcssParams2[index].y;
+    return n * f / (f - d * (f - n));
+}
+
+float getShadowPCSS(int index, vec3 coord) {
+    vec4 pc = pcssParams[index];
+    float texel = 1.0 / shadowParams[index].w;
+    float phi = interleavedGradientNoise(gl_FragCoord.xy) * PI2;
+    // 1. blocker search over the largest possible penumbra
+    float blockerSum = 0.0;
+    float blockers = 0.0;
+    for (int i = 0; i < 16; i++) {
+        vec2 uv = coord.xy + vogelDiskSample(i, 16, phi) * pc.y;
+        float d = sampleBlockerDepth(index, uv);
+        if (d < coord.z) { blockerSum += d; blockers += 1.0; }
+    }
+    if (blockers < 0.5) return 1.0;
+    float blocker = blockerSum / blockers;
+    // 2. penumbra width from similar triangles (light, blocker, receiver)
+    float penumbra;
+    if (pc.z > 0.5) {
+        float zR = shadowLinearDepth(index, coord.z);
+        float zB = shadowLinearDepth(index, blocker);
+        penumbra = pc.x * (zR - zB) / (zB * zR);
+    } else {
+        penumbra = pc.x * (coord.z - blocker);
+    }
+    float radius = clamp(penumbra, texel, pc.y);
+    // 3. percentage-closer filter of that size
+    float sum = 0.0;
+    for (int i = 0; i < 16; i++) {
+        sum += sampleShadowMap(index, vec3(coord.xy + vogelDiskSample(i, 16, phi + 1.7) * radius, coord.z));
+    }
+    return sum / 16.0;
+}
+
 float getShadow(int index, vec3 worldNormal) {
     vec4 params = shadowParams[index];
     vec4 shadowCoord = shadowMatrix[index] * vec4(vWorldPosition + worldNormal * params.y, 1.0);
@@ -344,7 +392,9 @@ float getShadow(int index, vec3 worldNormal) {
     shadowCoord.z += params.x;
     float shadow = 1.0;
     bool inFrustum = shadowCoord.x >= 0.0 && shadowCoord.x <= 1.0 && shadowCoord.y >= 0.0 && shadowCoord.y <= 1.0;
-    if (inFrustum && shadowCoord.z <= 1.0 && shadowParams2[index].y > 0.5) {
+    if (inFrustum && shadowCoord.z <= 1.0 && shadowParams2[index].y > 1.5) {
+        shadow = getShadowPCSS(index, shadowCoord.xyz);
+    } else if (inFrustum && shadowCoord.z <= 1.0 && shadowParams2[index].y > 0.5) {
         // VSMShadowMap: Chebyshev upper bound on the blurred depth distribution
         vec2 distribution = sampleVSM(index, shadowCoord.xy);
         float mean = distribution.x;

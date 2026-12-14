@@ -1515,6 +1515,7 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
         if (map && map->texture && map->texture->_gpuView) bind.views[VIEW_shadowVSM0 + s] = (sg_view){ map->texture->_gpuView };
     }
     bind.samplers[SMP_vsmSampler] = in->linearSampler;
+    bind.samplers[SMP_shadowRawSampler] = in->nearestSampler;
     bind.views[VIEW_boneTexture] = skinned ? tri__bone_view(in, skinned->skeleton) : in->boneView;
     bind.samplers[SMP_boneSampler] = in->nearestSampler;
     sg_apply_bindings(&bind);
@@ -2006,12 +2007,15 @@ static void tri__render_shadows(TriRenderer* r, TriObject3D* scene) {
     TriRendererInternal* in = TRI_R(r);
     bool update = r->shadowMap.autoUpdate || r->shadowMap.needsUpdate;
     bool vsm = r->shadowMap.type == TRI_VSM_SHADOW_MAP;
+    bool pcss = r->shadowMap.type == TRI_PCSS_SHADOW_MAP;
+    int wantKind = vsm ? 1 : 0;
     for (int s = 0; s < in->shadowCount; s++) {
         TriShadowLight* sl = &in->shadowLights[s];
         TriLightShadow* shadow = sl->shadow;
         int w = (int)shadow->mapSize.x, h = (int)shadow->mapSize.y;
-        bool isVsmMap = shadow->map && shadow->map->options.type == TRI_HALF_FLOAT_TYPE && shadow->map->options.format == TRI_RG_FORMAT;
-        if (shadow->map && isVsmMap != vsm) {
+        int mapKind = 0;
+        if (shadow->map && shadow->map->options.type == TRI_HALF_FLOAT_TYPE && shadow->map->options.format == TRI_RG_FORMAT) mapKind = 1;
+        if (shadow->map && mapKind != wantKind) {
             /* shadowMap.type changed: recreate the maps */
             tri_render_target_dispose(shadow->map);
             shadow->map = NULL;
@@ -2036,7 +2040,8 @@ static void tri__render_shadows(TriRenderer* r, TriObject3D* scene) {
             shadow->_mapDepth = tri__shadow_target(shadow->_mapDepth, w, h, &d);
         } else if (!shadow->map) {
             /* color: 1 - depth (MeshDepthMaterial, BasicDepthPacking), for ShadowMapViewer;
-               depthTexture: sampled with a comparison sampler when lighting */
+               depthTexture: sampled with a comparison sampler when lighting (PCSS also reads
+               it raw for the blocker search) */
             TriRenderTargetOptions o = { 0 };
             o.depthTexture = true;
             shadow->map = tri_render_target_new(w, h, &o);
@@ -2071,7 +2076,23 @@ static void tri__render_shadows(TriRenderer* r, TriObject3D* scene) {
         tri__copy_mat4(in->lights.shadowMatrix[s], &shadow->matrix);
         float radius = r->shadowMap.type == TRI_BASIC_SHADOW_MAP ? 0.0f : shadow->radius;
         tri__set4(in->lights.shadowParams[s], shadow->bias, shadow->normalBias, radius, shadow->mapSize.x);
-        tri__set4(in->lights.shadowParams2[s], shadow->intensity, r->shadowMap.type == TRI_VSM_SHADOW_MAP ? 1.0f : 0.0f, 0, 0);
+        tri__set4(in->lights.shadowParams2[s], shadow->intensity, vsm ? 1.0f : (pcss ? 2.0f : 0.0f), 0, 0);
+        if (pcss) {
+            /* penumbra scale: similar triangles light -> blocker -> receiver, in shadow-map uv */
+            TriCamera* cam = shadow->camera;
+            float maxUv = shadow->maxRadius / shadow->mapSize.x;
+            if (cam->objectType == TRI_ORTHOGRAPHIC_CAMERA) {
+                TriOrthographicCamera* oc = (TriOrthographicCamera*)cam;
+                float width = (oc->right - oc->left) / oc->zoom;
+                float scale = (oc->far - oc->near) * 2.0f * tanf(shadow->lightSize * 0.5f) / width;
+                tri__set4(in->lights.pcssParams[s], scale, maxUv, 0, 0);
+            } else {
+                TriPerspectiveCamera* pc = (TriPerspectiveCamera*)cam;
+                float scale = shadow->lightSize / (2.0f * tanf(tri_deg_to_rad(pc->fov) * 0.5f));
+                tri__set4(in->lights.pcssParams[s], scale, maxUv, 1, 0);
+                tri__set4(in->lights.pcssParams2[s], pc->near, pc->far, 0, 0);
+            }
+        }
     }
 }
 

@@ -342,6 +342,8 @@ static TriLightShadow* tri__light_shadow_new(TriCamera* camera) {
     s->intensity = 1;
     s->focus = 1;
     s->blurSamples = 8;
+    s->lightSize = 0.02f;
+    s->maxRadius = 24;
     s->autoUpdate = true;
     s->needsUpdate = false;
     s->matrix = tri_mat4_identity();
