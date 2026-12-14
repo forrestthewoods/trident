@@ -923,7 +923,7 @@ static void build_post(void) {
     tri_shader_material_set_vec4(postMaterial, "wetMin0", tri_vec4(-14.5f, -0.25f, -31.5f, 0.75f * wetK));
     post_set_vec3("wetMax0", tri_vec3(5.5f, 0.12f, 17.5f));
     tri_shader_material_set_vec4(postMaterial, "wetMin1", tri_vec4(-11.5f, -2.95f, -12.5f, 0.9f * wetK));
-    post_set_vec3("wetMax1", tri_vec3(-1.5f, -2.45f, 12.5f));
+    post_set_vec3("wetMax1", tri_vec3(-1.5f, -0.3f, 12.5f));
     float knob[12] = { 0.0024f, 30.0f, 0.10f, 0.006f, 0.55f, 0.012f, 0.035f, 1.0f, 1.0f, 0.15f, 1.1f, 1.0f };
     const char* names[12] = { "density", "maxDistance", "distortion", "fringe", "vignette", "flare", "grain", "shafts", "reflections",
                               "contrast", "saturation", "frame" };
@@ -942,6 +942,29 @@ static void build_post(void) {
     const char* aoParam = tri_url_search_param("ao");
     if (aoParam) sscanf(aoParam, "%f,%f", &ao[0], &ao[1]);
     tri_shader_material_set_vec2(fogMaterial, "aoParams", tri_vec2(ao[0], ao[1]));
+    /* Afterlight's baked reflection probes, for reflections that leave the screen */
+    TriTexture* spec = tri_texture_loader_load("afterlight/light/specular.webp");
+    if (spec) {
+        spec->colorSpace = TRI_NO_COLOR_SPACE;   /* decoded in the shader */
+        spec->generateMipmaps = false;
+        spec->minFilter = spec->magFilter = TRI_LINEAR_FILTER;
+        spec->needsUpdate = true;
+        tri_shader_material_set_texture(postMaterial, "tSpecular", spec);
+    }
+    /* the probe centers, from the page export (spec_centers.json) */
+    static const float centers[20][3] = {
+        { -6.5f, -0.51f, -9 }, { -6.5f, -0.51f, -3 }, { -6.5f, -0.51f, 3 }, { -6.5f, -0.51f, 9 },
+        { -5.1f, 2.14f, -12 }, { -5.1f, 2.14f, -4 }, { -5.1f, 2.14f, 4 }, { -5.1f, 2.14f, 12 },
+        { 2.28f, 5.97f, -0.6f }, { 7.6f, 1.66f, -7 }, { 7.6f, 1.66f, 0 }, { 7.6f, 1.66f, 7 },
+        { -6.45f, 1.62f, -21.24f }, { -6.49f, 1.62f, -28.27f }, { -10.84f, 1.7f, -20.56f }, { -10.84f, 1.7f, -28.54f },
+        { 0.36f, 1.64f, -21.28f }, { 0.1f, 1.67f, -29.17f }, { -17.2f, 2.32f, -1.69f }, { 12.15f, 2.38f, 0.22f } };
+    float cdata[20 * 4];
+    for (int i = 0; i < 20; i++) { cdata[i * 4] = centers[i][0]; cdata[i * 4 + 1] = centers[i][1]; cdata[i * 4 + 2] = centers[i][2]; cdata[i * 4 + 3] = 1; }
+    TriTexture* ct = tri_data_texture_new(cdata, 20, 1, TRI_RGBA_FORMAT, TRI_FLOAT_TYPE);
+    ct->needsUpdate = true;
+    tri_shader_material_set_texture(postMaterial, "tProbeCenters", ct);
+    /* the bake's units: radiance = 8 rgb^2 (the same scale as the probe grid's irradiance / pi) */
+    post_set_vec3("specScale", tri_vec3(8.0f * giScale * giTint[0], 8.0f * giScale * giTint[1], 8.0f * giScale * giTint[2]));
     eye = tri_auto_exposure_pass_new();
     eye->centerWeight = 0.6f;
     eye->speedUp = 1.5f;

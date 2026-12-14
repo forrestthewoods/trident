@@ -20,7 +20,8 @@ Steps:
      assets/afterlight/light/volume.rgba, plus .gz copies for the web build.
   4. loose textures: a few textures the scene uses (the graffiti sheets) are served as
      plain files rather than in a packet; any the scene names that are still missing are
-     fetched one by one (a few are drawn by the page at run time and stay missing).
+     fetched one by one (a few are drawn by the page at run time and stay missing), along
+     with light/specular.webp, the baked reflection probes.
 """
 import gzip, json, os, re, shutil, subprocess, sys, tempfile, urllib.request
 
@@ -81,7 +82,8 @@ def scene_texture_paths():
 
 def fetch_loose_textures():
     count = 0
-    for p in scene_texture_paths():
+    # light/specular.webp: the baked reflection probes (octahedral maps, 5 roughness levels)
+    for p in scene_texture_paths() + ["/light/specular.webp"]:
         if os.path.exists(os.path.join(OUT, p.lstrip("/"))):
             continue
         try:

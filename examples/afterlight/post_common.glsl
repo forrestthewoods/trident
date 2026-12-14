@@ -36,6 +36,9 @@ uniform vec4 wetMin1;
 uniform vec3 wetMax1;
 uniform sampler2D tFog;          // fogTerms at half resolution
 uniform vec2 fogTexel;
+uniform sampler2D tSpecular;     // baked reflection probes: octahedral maps, 5 x 4 per level, 5 levels
+uniform sampler2D tProbeCenters; // 20 x 1: probe positions (xyz)
+uniform vec3 specScale;          // decoded radiance = specScale * rgb^2
 uniform vec2 aoParams;           // x: radius in meters, y: strength (0 off)
 uniform sampler2D tAdapted;      // 1x1: the eye's adapted average log2 luminance
 uniform vec4 autoExposure;       // x: log2 luminance that keeps the base exposure, y: strength, z: max EV, w: debug
@@ -78,7 +81,7 @@ float valueNoise( vec2 p ) {
 
 float puddles( vec2 xz ) {
 	float n = valueNoise( xz * 0.55 ) * 0.6 + valueNoise( xz * 1.7 ) * 0.28 + valueNoise( xz * 5.1 ) * 0.12;
-	return smoothstep( 0.44, 0.56, n );
+	return smoothstep( 0.40, 0.50, n );
 }
 
 // march the reflected ray in world space, testing each step against the depth buffer
@@ -120,6 +123,36 @@ float inBox( vec3 p, vec4 lo, vec3 hi ) {
 	return s.x * s.y * s.z * lo.w;
 }
 
+// Afterlight's baked reflection probes. Each is an octahedral map of the light arriving at
+// its center (+y at the middle, +x to the right, +z down the image), at 5 blur levels.
+vec3 probeSample( int k, vec3 dir, float level ) {
+	vec3 a = abs( dir );
+	vec2 o = dir.xz / ( a.x + a.y + a.z );
+	if ( dir.y < 0.0 ) o = ( 1.0 - abs( o.yx ) ) * vec2( o.x >= 0.0 ? 1.0 : -1.0, o.y >= 0.0 ? 1.0 : -1.0 );
+	vec2 uv = o * 0.5 + 0.5;
+	float l = clamp( floor( level + 0.5 ), 0.0, 4.0 );
+	float size = 256.0 / exp2( l );
+	float y0 = l < 0.5 ? 0.0 : l < 1.5 ? 1024.0 : l < 2.5 ? 1536.0 : l < 3.5 ? 1792.0 : 1920.0;
+	float col = mod( float( k ), 5.0 ), row = floor( float( k ) / 5.0 );
+	vec2 texel = clamp( uv * size, 0.5, size - 0.5 ) + vec2( col, row ) * size + vec2( 0.0, y0 );
+	vec3 c = texture2D( tSpecular, texel / vec2( 1280.0, 1984.0 ) ).rgb;
+	return c * c * specScale;
+}
+
+// the two probes nearest to p, blended by distance
+vec3 probeReflection( vec3 p, vec3 dir, float level ) {
+	int k0 = 0, k1 = 0;
+	float d0 = 1e9, d1 = 1e9;
+	for ( int k = 0; k < 20; k++ ) {
+		vec3 c = texture2D( tProbeCenters, vec2( ( float( k ) + 0.5 ) / 20.0, 0.5 ) ).xyz;
+		float d = dot( c - p, c - p );
+		if ( d < d0 ) { d1 = d0; k1 = k0; d0 = d; k0 = k; }
+		else if ( d < d1 ) { d1 = d; k1 = k; }
+	}
+	float w = sqrt( d0 ) / max( sqrt( d0 ) + sqrt( d1 ), 1e-4 );   // 0 at probe 0
+	return mix( probeSample( k0, dir, level ), probeSample( k1, dir, level ), w );
+}
+
 vec3 wet( vec2 uv, vec3 color, float alpha ) {
 	if ( reflections < 0.5 ) return color;
 	float d = texture2D( tDepth, uv ).r;
@@ -129,12 +162,13 @@ vec3 wet( vec2 uv, vec3 color, float alpha ) {
 	float strength = puddled ? ( 0.5 - alpha ) * 4.0 : ( 1.0 - alpha ) * 2.0;
 	float zone = max( inBox( p, wetMin0, wetMax0 ), inBox( p, wetMin1, wetMax1 ) );
 	if ( zone > strength * 0.999 && zone > 0.0 ) { puddled = true; strength = zone; }
-	if ( strength <= 0.004 ) return color;
+	if ( strength <= 0.004 ) return reflections > 2.5 ? vec3( 0.2, 0.0, 0.2 ) : color;
 	vec2 px = 1.0 / resolution;
 	vec3 n = normalize( cross( worldAt( uv + vec2( px.x, 0.0 ), texture2D( tDepth, uv + vec2( px.x, 0.0 ) ).r ) - p,
 	                           worldAt( uv + vec2( 0.0, px.y ), texture2D( tDepth, uv + vec2( 0.0, px.y ) ).r ) - p ) );
-	if ( abs( n.y ) < 0.85 ) return color;
+	if ( abs( n.y ) < 0.85 ) return reflections > 2.5 ? vec3( 0.0, 0.0, 0.3 ) : color;
 	float amount = puddled ? puddles( p.xz ) * strength : strength;
+	if ( reflections > 2.5 ) return vec3( amount, zone, puddled ? 1.0 : 0.0 );
 	if ( amount <= 0.0 ) return color;
 	vec3 v = normalize( p - camPos );
 	// a faint ripple keeps the mirror from looking like glass
@@ -142,13 +176,14 @@ vec3 wet( vec2 uv, vec3 color, float alpha ) {
 	vec3 nUp = normalize( vec3( w.x * 0.015, 1.0, w.y * 0.015 ) );
 	vec3 r = reflect( v, nUp );
 	vec4 hit = traceReflection( p + nUp * 0.02, r );
-	vec3 fallback = vec3( 0.07, 0.06, 0.05 );
+	// where the ray leaves the screen: the baked probes, sharper for standing water
+	vec3 fallback = probeReflection( p, r, puddled ? 0.0 : 1.0 + 2.0 * ( 1.0 - strength ) );
 	vec3 refl = mix( fallback, texture2D( tScene, hit.xy ).rgb, hit.z );
 	float cosT = clamp( dot( -v, nUp ), 0.0, 1.0 );
 	float fresnel = 0.02 + 0.98 * pow( 1.0 - cosT, 5.0 );
 	// wet ground darkens, then mirrors
-	vec3 base = puddled ? color * mix( 1.0, 0.3, amount ) : color;
-	float mirror = puddled ? 0.15 + 0.85 * fresnel : fresnel;   // standing water over a dark floor reads as a mirror
+	vec3 base = puddled ? color * mix( 1.0, 0.2, amount ) : color;
+	float mirror = puddled ? 0.4 + 0.6 * fresnel : fresnel;   // standing water over a dark floor reads as a mirror
 	return mix( base, refl, clamp( mirror * amount, 0.0, 1.0 ) );
 }
 

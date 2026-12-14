@@ -59,8 +59,9 @@ void main() {
 	color.r = texture2D( tScene, uv + shift ).r;
 	color.b = texture2D( tScene, uv - shift ).b;
 	color = algae( uv, color );
+	if ( reflections > 2.5 ) { gl_FragColor = vec4( wet( uv, color, center.a ), 1.0 ); return; }
 	color = wet( uv, color, center.a );
-	if ( reflections > 1.5 ) color = vec3( ( 1.0 - center.a ) * 4.0 / 3.0, center.a, 0.0 ) * 0.3;   // debug: wetness
+	if ( reflections > 1.5 && reflections < 2.5 ) color = vec3( ( 1.0 - center.a ) * 4.0 / 3.0, center.a, 0.0 ) * 0.3;   // debug: wetness (reflections=3: puddle amount, zone, puddled)
 	{
 		// the half-resolution march (and occlusion), smoothed by a 3x3 tent while upsampling
 		vec4 f = vec4( 0.0 );

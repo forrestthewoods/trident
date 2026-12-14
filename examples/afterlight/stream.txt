@@ -114,3 +114,4 @@ afterlight/art/graf-pieces.webp
 afterlight/art/graf-scraps.webp
 afterlight/art/graf-sprays.webp
 afterlight/art/infirmary-forms.webp
+afterlight/light/specular.webp
