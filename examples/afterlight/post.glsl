@@ -122,3 +122,58 @@ void main() {
 	}
 }
 @end
+
+@vertex al_taa
+varying vec2 vUv;
+void main() {
+	vUv = uv;
+	gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
+}
+@end
+
+// Temporal anti-aliasing. The camera's projection moves by a sub-pixel offset every frame;
+// each pixel finds where its surface was last frame (the scene is static: depth and the last
+// frame's view-projection are enough), takes the accumulated color from there, keeps it within
+// the range of this frame's 3x3 neighbourhood (so moving edges do not smear), and blends in a
+// little of the new frame.
+@fragment al_taa
+uniform sampler2D tCurrent;
+uniform sampler2D tHistory;
+uniform sampler2D tDepthT;
+uniform mat4 projInverseT;
+uniform mat4 camWorldT;
+uniform mat4 prevViewProj;
+uniform vec2 texel;
+uniform float blend;     // weight of the new frame; 1 = no history
+varying vec2 vUv;
+vec3 tame( vec3 c ) { return c / ( 1.0 + max( c.r, max( c.g, c.b ) ) ); }      // keeps bright pixels from dominating
+vec3 untame( vec3 c ) { return c / max( 1.0 - max( c.r, max( c.g, c.b ) ), 1e-4 ); }
+void main() {
+	vec4 cur = texture2D( tCurrent, vUv );
+	vec3 c = tame( cur.rgb );
+	vec3 lo = c, hi = c, m1 = vec3( 0.0 ), m2 = vec3( 0.0 );
+	for ( int j = -1; j <= 1; j++ )
+		for ( int i = -1; i <= 1; i++ ) {
+			vec3 n = tame( texture2D( tCurrent, vUv + vec2( float( i ), float( j ) ) * texel ).rgb );
+			lo = min( lo, n ); hi = max( hi, n );
+			m1 += n; m2 += n * n;
+		}
+	// a variance box, tighter than min/max where the neighbourhood is flat
+	vec3 mu = m1 / 9.0, sigma = sqrt( max( m2 / 9.0 - mu * mu, 0.0 ) );
+	lo = max( lo, mu - 1.25 * sigma ); hi = min( hi, mu + 1.25 * sigma );
+
+	float depth = texture2D( tDepthT, vUv ).r;
+	vec4 v = projInverseT * vec4( vUv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0 );
+	vec3 world = ( camWorldT * vec4( v.xyz / v.w, 1.0 ) ).xyz;
+	vec4 pc = prevViewProj * vec4( world, 1.0 );
+	vec2 prevUv = pc.xy / pc.w * 0.5 + 0.5;
+	float w = blend;
+	vec3 h = c;
+	if ( pc.w > 0.0 && all( greaterThanEqual( prevUv, vec2( 0.0 ) ) ) && all( lessThanEqual( prevUv, vec2( 1.0 ) ) ) ) {
+		h = clamp( tame( texture2D( tHistory, prevUv ).rgb ), lo, hi );
+	} else {
+		w = 1.0;
+	}
+	gl_FragColor = vec4( untame( mix( h, c, w ) ), cur.a );
+}
+@end

@@ -44,7 +44,16 @@ static bool contentMissing;
 static bool usePost = true;
 static TriRenderTarget* sceneTarget;
 static TriShaderMaterial* postMaterial;
-static TriAutoExposurePass* eye;   /* meters the HDR scene; the post pass applies it */
+static TriAutoExposurePass* eye;
+/* temporal anti-aliasing: two history targets (ping-pong), the last frame's view-projection */
+static TriShaderMaterial* taaMaterial;
+static TriFullScreenQuad* taaQuad;
+static TriRenderTarget* history[2];
+static int historyIndex;
+static bool historyValid;
+static TriMatrix4 prevViewProj;
+static bool useTaa = true;
+static unsigned taaFrame;   /* meters the HDR scene; the post pass applies it */
 static TriFullScreenQuad* postQuad;
 static TriRenderTarget* fogTarget;        /* sun shafts at half resolution */
 static TriShaderMaterial* fogMaterial;
@@ -844,6 +853,19 @@ static void post_size(void) {
         tri_render_target_set_size(fogTarget, fw, fh);
     }
     post_set_vec2("fogTexel", tri_vec2(1.0f / fw, 1.0f / fh));
+    for (int i = 0; i < 2 && useTaa; i++) {
+        if (!history[i]) {
+            TriRenderTargetOptions o = { 0 };
+            o.type = TRI_HALF_FLOAT_TYPE;
+            o.noDepthBuffer = true;
+            history[i] = tri_render_target_new(pw, ph, &o);
+            historyValid = false;
+        } else if (history[i]->width != pw || history[i]->height != ph) {
+            tri_render_target_set_size(history[i], pw, ph);
+            historyValid = false;
+        }
+    }
+    if (taaMaterial) tri_shader_material_set_vec2(taaMaterial, "texel", tri_vec2(1.0f / pw, 1.0f / ph));
 }
 
 /* both passes read the same uniforms: set them on each material */
@@ -867,6 +889,14 @@ static void post_set_mat4(const char* name, const TriMatrix4* m) {
 #define AE_REFERENCE (-5.5f)
 
 static void build_post(void) {
+    const char* taaParam = tri_url_search_param("taa");
+    if (taaParam && atoi(taaParam) == 0) useTaa = false;
+    if (useTaa) {
+        taaMaterial = tri_shader_material_new(&tri_shader_al_taa);
+        taaMaterial->toneMapped = false;
+        taaQuad = tri_full_screen_quad_new(taaMaterial);
+        tri_shader_material_set_float(taaMaterial, "blend", 0.1f);
+    }
     postMaterial = tri_shader_material_new(&tri_shader_al_post);
     postQuad = tri_full_screen_quad_new(postMaterial);
     fogMaterial = tri_shader_material_new(&tri_shader_al_fog);
@@ -922,12 +952,46 @@ static void build_post(void) {
 static void render_post(float delta) {
     postTime += delta;
     post_size();
+    TriCamera* cam = (TriCamera*)camera;
+    TriMatrix4 projection = cam->projectionMatrix, projectionInverse = cam->projectionMatrixInverse;
+    if (useTaa) {
+        /* a sub-pixel shift of the whole image, a different one each frame (Halton 2, 3) */
+        taaFrame++;
+        float jx = 0, jy = 0, f = 0.5f;
+        for (unsigned i = (taaFrame % 16) + 1; i; i /= 2, f *= 0.5f) jx += f * (float)(i % 2);
+        f = 1.0f / 3.0f;
+        for (unsigned i = (taaFrame % 16) + 1; i; i /= 3, f /= 3.0f) jy += f * (float)(i % 3);
+        cam->projectionMatrix.elements[8] += (jx - 0.5f) * 2.0f / (float)sceneTarget->width;
+        cam->projectionMatrix.elements[9] += (jy - 0.5f) * 2.0f / (float)sceneTarget->height;
+        cam->projectionMatrixInverse = tri_mat4_invert(&cam->projectionMatrix);
+    }
     tri_renderer_set_render_target(renderer, sceneTarget);
     tri_renderer_render(renderer, scene, camera);
     tri_renderer_set_render_target(renderer, NULL);
+    cam->projectionMatrix = projection;
+    cam->projectionMatrixInverse = projectionInverse;
+    TriTexture* sceneColor = sceneTarget->texture;
+    if (useTaa) {
+        TriRenderTarget* out = history[historyIndex];
+        TriRenderTarget* prev = history[1 - historyIndex];
+        TriMatrix4 vpNow = tri_mat4_multiply(&cam->projectionMatrix, &cam->matrixWorldInverse);
+        tri_shader_material_set_texture(taaMaterial, "tCurrent", sceneTarget->texture);
+        tri_shader_material_set_texture(taaMaterial, "tHistory", prev->texture);
+        tri_shader_material_set_texture(taaMaterial, "tDepthT", sceneTarget->depthTexture);
+        tri_shader_material_set_mat4(taaMaterial, "projInverseT", &cam->projectionMatrixInverse);
+        tri_shader_material_set_mat4(taaMaterial, "camWorldT", &cam->matrixWorld);
+        tri_shader_material_set_mat4(taaMaterial, "prevViewProj", historyValid ? &prevViewProj : &vpNow);
+        tri_shader_material_set_float(taaMaterial, "blend", historyValid ? 0.1f : 1.0f);
+        tri_renderer_set_render_target(renderer, out);
+        tri_full_screen_quad_render(taaQuad, renderer);
+        tri_renderer_set_render_target(renderer, NULL);
+        prevViewProj = vpNow;
+        historyValid = true;
+        historyIndex = 1 - historyIndex;
+        sceneColor = out->texture;
+    }
 
-    TriCamera* cam = (TriCamera*)camera;
-    tri_shader_material_set_texture(postMaterial, "tScene", sceneTarget->texture);
+    tri_shader_material_set_texture(postMaterial, "tScene", sceneColor);
     tri_shader_material_set_texture(postMaterial, "tDepth", sceneTarget->depthTexture);
     if (sun->shadow->map) tri_shader_material_set_texture(postMaterial, "tShadow", sun->shadow->map->depthTexture);
     post_set_mat4("shadowMatrix", &sun->shadow->matrix);
@@ -956,7 +1020,7 @@ static void render_post(float delta) {
     tri_full_screen_quad_render(fogQuad, renderer);
     tri_renderer_set_render_target(renderer, NULL);
     tri_shader_material_set_texture(postMaterial, "tFog", fogTarget->texture);
-    tri_shader_material_set_texture(postMaterial, "tAdapted", tri_auto_exposure_pass_meter(eye, renderer, sceneTarget->texture, delta));
+    tri_shader_material_set_texture(postMaterial, "tAdapted", tri_auto_exposure_pass_meter(eye, renderer, sceneColor, delta));
     tri_full_screen_quad_render(postQuad, renderer);
 }
 
