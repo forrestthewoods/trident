@@ -70,6 +70,15 @@ static float exposureEV = 0;
 static float sunStrength = 2.0f;   /* with the post pass; Afterlight's radiance times this */
 static bool resumeHovered;
 static bool posed;   /* pose= URL knob: hold still for screenshots */
+/* bench=1: fly a fixed 20 s loop through the hall, measure frame times from 5 s to 25 s and
+   show them on screen. The same path can be flown on Afterlight's own page (README). */
+#define BENCH_WARMUP 5.0
+#define BENCH_LENGTH 20.0
+static bool bench;
+static double benchStart = -1, benchLast;
+static float benchFrames[4096];
+static int benchCount;
+static char benchResult[160];
 
 /* -------------------------------------------------------------------------- */
 /* Keyboard                                                                    */
@@ -767,7 +776,7 @@ static void draw_ui(void) {
         else tri_ui_rect(W * 0.5f - 2, H * 0.5f - 2, 4, 4, 2, 0xffffff, 0.7f);
     } else {
         tri_ui_rect(0, 0, W, H, 0, 0x05080c, 0.45f);
-        float pw = fminf(360, W - 24), ph = 330, px = (W - pw) * 0.5f, py = (H - ph) * 0.5f;
+        float pw = fminf(360, W - 24), ph = 382, px = (W - pw) * 0.5f, py = (H - ph) * 0.5f;
         tri_ui_rect(px, py, pw, ph, 18, 0x11161c, 0.88f);
         tri_ui_text(px + 24, py + 20, 26, 0xf4efe6, 1, "Paused");
         float y = py + 72, rowH = 44, rw = pw - 32;
@@ -784,6 +793,13 @@ static void draw_ui(void) {
         if (tri_ui_button("Back to title", px + 16, y, rw, 40)) {
             mode = MODE_TITLE;
             reset_player();
+        }
+        y += 52;
+        if (tri_ui_button("Speed test (25 s, reload to play again)", px + 16, y, rw, 40)) {
+            bench = true;   /* the same as ?bench=1 */
+            benchStart = -1;
+            mode = MODE_PLAYING;
+            posed = true;
         }
     }
 }
@@ -1052,8 +1068,48 @@ static void render_post(float delta) {
     tri_full_screen_quad_render(postQuad, renderer);
 }
 
+static void bench_pose(double seconds) {
+    double w = 2.0 * PI * fmod(seconds / BENCH_LENGTH, 1.0);
+    camera->position = tri_vec3((float)(-4.5 + 1.5 * sin(w)), 1.6f, (float)(15.0 - 25.0 * (0.5 - 0.5 * cos(w))));
+    camera->rotation = tri_euler(-0.05f, (float)(0.4 * sin(w)), 0, TRI_EULER_YXZ);
+}
+
+static int cmp_float(const void* a, const void* b) { float x = *(const float*)a, y = *(const float*)b; return (x > y) - (x < y); }
+
+static void bench_frame(double time) {
+    if (benchStart < 0) { benchStart = benchLast = time; }
+    double t = (time - benchStart) / 1000.0;
+    bench_pose(t);
+    if (t > BENCH_WARMUP && t < BENCH_WARMUP + BENCH_LENGTH && benchCount < 4096) benchFrames[benchCount++] = (float)(time - benchLast);
+    benchLast = time;
+    if (t >= BENCH_WARMUP + BENCH_LENGTH && !benchResult[0] && benchCount > 0) {
+        qsort(benchFrames, (size_t)benchCount, sizeof(float), cmp_float);
+        float median = benchFrames[benchCount / 2], p90 = benchFrames[benchCount * 9 / 10];
+        int w, h;
+        tri_renderer_get_size(renderer, &w, &h);
+        snprintf(benchResult, sizeof(benchResult), "trident: median %.1f ms (%.0f fps), p90 %.1f ms, %d frames, render %dx%d",
+                 median, 1000.0f / median, p90, benchCount, sceneTarget ? sceneTarget->width : w, sceneTarget ? sceneTarget->height : h);
+        printf("%s\n", benchResult);
+    }
+}
+
+static void draw_bench(void) {
+    char line[96];
+    if (benchResult[0]) snprintf(line, sizeof(line), "%s", "bench done");
+    else {
+        double t = (benchLast - benchStart) / 1000.0;
+        snprintf(line, sizeof(line), t < BENCH_WARMUP ? "bench: warming up" : "bench: measuring, %.0f s left", BENCH_WARMUP + BENCH_LENGTH - t);
+    }
+    float W = (float)tri_window_inner_width();
+    const char* text = benchResult[0] ? benchResult : line;
+    float size = fminf(16.0f, W / 32.0f);
+    tri_ui_rect(8, 8, tri_ui_text_width(size, text) + 20, size * 1.6f + 12, 8, 0x000000, 0.65f);
+    tri_ui_text(18, 14, size, 0xffffff, 1, text);
+}
+
 static void animate(double time, void* user) {
     (void)user;
+    if (bench) bench_frame(time);
     tri_timer_update(&timer, time);
     float delta = fminf(0.05f, tri_timer_get_delta(&timer));
     titleTime += delta;
@@ -1069,7 +1125,8 @@ static void animate(double time, void* user) {
     }
     if (usePost) render_post(delta);
     else tri_renderer_render(renderer, scene, camera);
-    if (showUi) draw_ui();
+    if (showUi && !bench) draw_ui();
+    if (bench) draw_bench();
 }
 
 int main(void) {
@@ -1156,6 +1213,9 @@ int main(void) {
         mode = MODE_PLAYING;
         posed = true;
     }
+
+    const char* benchParam = tri_url_search_param("bench");
+    if (benchParam && atoi(benchParam) == 1) { bench = true; mode = MODE_PLAYING; posed = true; }
 
     timer = tri_timer();
     tri_window_add_event_listener(on_event, NULL);
