@@ -146,7 +146,8 @@ vec3 wet( vec2 uv, vec3 color, float alpha ) {
 	return mix( base, refl, clamp( mirror * amount, 0.0, 1.0 ) );
 }
 
-// years of standing water: algae and lime on the basin's walls, heaviest low down, in streaks
+// The drained pool: small enamel tiles (grout lines and per-tile variation, in world space),
+// then years of algae and lime, heaviest low down, in streaks, with a tide mark half way.
 vec3 algae( vec2 uv, vec3 color ) {
 	if ( basinMin.w <= 0.0 ) return color;
 	float d = texture2D( tDepth, uv ).r;
@@ -154,12 +155,27 @@ vec3 algae( vec2 uv, vec3 color ) {
 	vec3 p = worldAt( uv, d );
 	vec3 inside = step( basinMin.xyz, p ) * step( p, basinMax );
 	if ( inside.x * inside.y * inside.z < 0.5 ) return color;
-	float along = abs( p.x - basinMin.x ) < 0.6 || abs( p.x - basinMax.x ) < 0.6 ? p.z : p.x;
+	vec3 n = normalize( cross( dFdx( p ), dFdy( p ) ) );
+	vec3 an = abs( n );
+	// tile coordinates on the plane the surface faces
+	vec2 tc = an.y > 0.7 ? p.xz : ( an.x > an.z ? p.zy : p.xy );
+	float along = an.x > an.z ? p.z : p.x;
+	tc /= 0.125;   // 12.5 cm tiles
+	vec2 cell = floor( tc );
+	vec2 f = abs( fract( tc ) - 0.5 );
+	vec2 fw = max( fwidth( tc ), vec2( 1e-4 ) );
+	vec2 line = smoothstep( vec2( 0.45 ) - fw, vec2( 0.45 ), f );   // grout: 10% of a tile
+	float grout = max( line.x, line.y );
+	float fade = clamp( 1.0 - max( fw.x, fw.y ) * 1.5, 0.0, 1.0 );   // far away the lines average out
+	float tileVar = hash12( cell + floor( p.y * 0.01 ) ) - 0.5;
+	vec3 tiles = vec3( 1.0 + tileVar * 0.18, 1.0 + tileVar * 0.12, 1.0 + tileVar * 0.06 + ( hash12( cell * 1.7 ) > 0.92 ? 0.12 : 0.0 ) );
+	color *= mix( vec3( 1.0 ), tiles * mix( 1.0, 0.45, grout ), fade );
 	float depth01 = clamp( ( basinMax.y - p.y ) / ( basinMax.y - basinMin.y ), 0.0, 1.0 );
 	float streaks = valueNoise( vec2( along * 3.1, p.y * 0.35 ) ) * 0.6 + valueNoise( vec2( along * 11.0, p.y * 1.3 ) ) * 0.4;
-	float patches = valueNoise( p.xz * 0.9 + p.y * 0.7 ) ;
-	float waterline = exp( -pow( ( depth01 - 0.55 ) * 7.0, 2.0 ) ) * 0.5;   // a tide mark half way down
+	float patches = valueNoise( p.xz * 0.9 + p.y * 0.7 );
+	float waterline = exp( -pow( ( depth01 - 0.55 ) * 7.0, 2.0 ) ) * 0.5;
 	float amount = clamp( ( 0.3 + depth01 * 0.6 * smoothstep( 0.2, 0.7, streaks ) + waterline * patches + 0.25 * patches ) * basinMin.w, 0.0, 1.0 );
+	if ( an.y > 0.7 ) amount *= 0.5;   // the floor was scrubbed by the last of the water
 	return color * mix( vec3( 1.0 ), vec3( 0.2, 0.27, 0.19 ), amount );
 }
 

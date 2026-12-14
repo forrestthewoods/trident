@@ -72,11 +72,19 @@ void main() {
 		float open = 0.0;
 		for ( int i = 0; i < 5; i++ ) {
 			vec2 o = vec2( float( i - 2 ) * 0.006, float( ( i * 3 ) % 5 - 2 ) * 0.006 * aspect );
-			open += step( 0.99999, texture2D( tDepth, sunScreen.xy + o ).r );
+			// open sky, or sky seen through the (dusty) glass
+			vec3 behind = texture2D( tScene, sunScreen.xy + o ).rgb;
+			float lum = dot( behind, vec3( 0.2126, 0.7152, 0.0722 ) );
+			open += max( step( 0.99999, texture2D( tDepth, sunScreen.xy + o ).r ), smoothstep( 1.2, 2.5, lum ) );
 		}
 		open /= 5.0;
 		vec2 d = ( uv - sunScreen.xy ) * vec2( aspect, 1.0 );
-		float glow = exp( -length( d ) * 9.0 ) * 0.6 + exp( -length( d ) * 40.0 );
+		float r = length( d );
+		float glow = exp( -r * 9.0 ) * 0.6 + exp( -r * 40.0 ) + exp( -r * 160.0 ) * 4.0;
+		// a six-pointed star from the aperture blades
+		float a = atan( d.y, d.x );
+		float star = ( pow( abs( cos( a * 3.0 ) ), 120.0 ) + pow( abs( cos( a * 3.0 + 0.5236 ) ), 400.0 ) * 0.4 ) * exp( -r * 6.0 ) * 0.9;
+		glow += star;
 		vec2 ghostAt = ( 0.5 - sunScreen.xy ) * 1.4 + 0.5;   // a ring mirrored through the center
 		float ring = length( ( uv - ghostAt ) * vec2( aspect, 1.0 ) );
 		float ghost = exp( -pow( ( ring - 0.12 ) * 28.0, 2.0 ) ) * 0.15;
