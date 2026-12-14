@@ -817,6 +817,7 @@ static void on_resize(void* user) {
     tri_renderer_set_size(renderer, tri_window_inner_width(), tri_window_inner_height());
 }
 
+static void post_set_vec2(const char* name, TriVector2 v);
 static void post_size(void) {
     int w, h;
     tri_renderer_get_size(renderer, &w, &h);
@@ -842,7 +843,7 @@ static void post_size(void) {
     } else if (fogTarget->width != fw || fogTarget->height != fh) {
         tri_render_target_set_size(fogTarget, fw, fh);
     }
-    tri_shader_material_set_vec2(postMaterial, "fogTexel", tri_vec2(1.0f / fw, 1.0f / fh));
+    post_set_vec2("fogTexel", tri_vec2(1.0f / fw, 1.0f / fh));
 }
 
 /* both passes read the same uniforms: set them on each material */
@@ -853,6 +854,10 @@ static void post_set_float(const char* name, float v) {
 static void post_set_vec3(const char* name, TriVector3 v) {
     tri_shader_material_set_vec3(postMaterial, name, v);
     tri_shader_material_set_vec3(fogMaterial, name, v);
+}
+static void post_set_vec2(const char* name, TriVector2 v) {
+    tri_shader_material_set_vec2(postMaterial, name, v);
+    tri_shader_material_set_vec2(fogMaterial, name, v);
 }
 static void post_set_mat4(const char* name, const TriMatrix4* m) {
     tri_shader_material_set_mat4(postMaterial, name, m);
@@ -902,6 +907,11 @@ static void build_post(void) {
     const char* aeParam = tri_url_search_param("ae");
     if (aeParam) sscanf(aeParam, "%f,%f,%f,%f", &ae[0], &ae[1], &ae[2], &ae[3]);
     tri_shader_material_set_vec4(postMaterial, "autoExposure", tri_vec4(ae[0], ae[1], ae[2], ae[3]));
+    /* ao=radius,strength: screen-space ambient occlusion */
+    float ao[2] = { 0.45f, 0.8f };
+    const char* aoParam = tri_url_search_param("ao");
+    if (aoParam) sscanf(aoParam, "%f,%f", &ao[0], &ao[1]);
+    tri_shader_material_set_vec2(fogMaterial, "aoParams", tri_vec2(ao[0], ao[1]));
     eye = tri_auto_exposure_pass_new();
     eye->centerWeight = 0.6f;
     eye->speedUp = 1.5f;
@@ -926,7 +936,7 @@ static void render_post(float delta) {
     post_set_vec3("camPos", camera->position);
     TriMatrix4 vp = tri_mat4_multiply(&cam->projectionMatrix, &cam->matrixWorldInverse);
     post_set_mat4("viewProj", &vp);
-    tri_shader_material_set_vec2(postMaterial, "nearFar", tri_vec2(camera->near, camera->far));
+    post_set_vec2("nearFar", tri_vec2(camera->near, camera->far));
     post_set_float("time", postTime);
 
     /* where the sun is on screen */

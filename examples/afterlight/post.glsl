@@ -10,6 +10,8 @@
 //  - wet floors: the scene's alpha carries a wetness level (written by the materials);
 //    up-facing wet pixels trace a reflected ray through the depth buffer (screen-space
 //    reflections) and blend it in by Fresnel, standing water everywhere, puddles elsewhere;
+//  - ambient occlusion (al_fog, half resolution, from the depth buffer), folded into the
+//    shafts' transmittance;
 //  - auto exposure: the scene is metered on the GPU (AutoExposurePass) and partly compensated;
 //  - tone mapping and sRGB output (renderer settings), then film grain.
 
@@ -24,7 +26,10 @@ void main() {
 @fragment al_fog
 #include "post_common.glsl"
 void main() {
-	gl_FragColor = shafts > 0.5 ? fogTerms( vUv ) : vec4( 0.0, 0.0, 0.0, 1.0 );
+	// shafts in rgb; alpha = transmittance times ambient occlusion (both multiply the surface)
+	vec4 f = shafts > 0.5 ? fogTerms( vUv ) : vec4( 0.0, 0.0, 0.0, 1.0 );
+	f.a *= ambientOcclusion( vUv );
+	gl_FragColor = f;
 }
 @end
 
@@ -56,8 +61,8 @@ void main() {
 	color = algae( uv, color );
 	color = wet( uv, color, center.a );
 	if ( reflections > 1.5 ) color = vec3( ( 1.0 - center.a ) * 4.0 / 3.0, center.a, 0.0 ) * 0.3;   // debug: wetness
-	if ( shafts > 0.5 ) {
-		// the half-resolution march, smoothed by a 3x3 tent while upsampling
+	{
+		// the half-resolution march (and occlusion), smoothed by a 3x3 tent while upsampling
 		vec4 f = vec4( 0.0 );
 		for ( int j = -1; j <= 1; j++ )
 			for ( int i = -1; i <= 1; i++ ) {
@@ -65,6 +70,7 @@ void main() {
 				f += texture2D( tFog, uv + vec2( float( i ), float( j ) ) * fogTexel ) * w;
 			}
 		f /= 16.0;
+		if ( autoExposure.w > 2.5 ) { gl_FragColor = vec4( vec3( f.a ), 1.0 ); return; }
 		color = color * f.a + f.rgb;
 	}
 

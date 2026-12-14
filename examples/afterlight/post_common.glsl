@@ -36,6 +36,7 @@ uniform vec4 wetMin1;
 uniform vec3 wetMax1;
 uniform sampler2D tFog;          // fogTerms at half resolution
 uniform vec2 fogTexel;
+uniform vec2 aoParams;           // x: radius in meters, y: strength (0 off)
 uniform sampler2D tAdapted;      // 1x1: the eye's adapted average log2 luminance
 uniform vec4 autoExposure;       // x: log2 luminance that keeps the base exposure, y: strength, z: max EV, w: debug
 varying vec2 vUv;
@@ -160,7 +161,16 @@ vec3 algae( vec2 uv, vec3 color ) {
 	vec3 p = worldAt( uv, d );
 	vec3 inside = step( basinMin.xyz, p ) * step( p, basinMax );
 	if ( inside.x * inside.y * inside.z < 0.5 ) return color;
-	vec3 n = normalize( cross( dFdx( p ), dFdy( p ) ) );
+	// the normal from the neighbours on the same surface: of each pair, the nearer in depth
+	vec2 e = fogTexel * 0.5;   // one full-resolution pixel
+	vec3 px0 = worldAt( uv - vec2( e.x, 0.0 ), texture2D( tDepth, uv - vec2( e.x, 0.0 ) ).r );
+	vec3 px1 = worldAt( uv + vec2( e.x, 0.0 ), texture2D( tDepth, uv + vec2( e.x, 0.0 ) ).r );
+	vec3 py0 = worldAt( uv - vec2( 0.0, e.y ), texture2D( tDepth, uv - vec2( 0.0, e.y ) ).r );
+	vec3 py1 = worldAt( uv + vec2( 0.0, e.y ), texture2D( tDepth, uv + vec2( 0.0, e.y ) ).r );
+	vec3 dx = dot( p - px0, p - px0 ) < dot( px1 - p, px1 - p ) ? p - px0 : px1 - p;
+	vec3 dy = dot( p - py0, p - py0 ) < dot( py1 - p, py1 - p ) ? p - py0 : py1 - p;
+	vec3 n = normalize( cross( dx, dy ) );
+	float dist = length( p - camPos );
 	vec3 an = abs( n );
 	// tile coordinates on the plane the surface faces
 	vec2 tc = an.y > 0.7 ? p.xz : ( an.x > an.z ? p.zy : p.xy );
@@ -205,4 +215,46 @@ vec4 fogTerms( vec2 uv ) {
 	float phase = ( 1.0 - g * g ) / ( 12.566 * pow( 1.0 + g * g - 2.0 * g * mu, 1.5 ) );
 	float transmit = exp( -density * len );
 	return vec4( ( sunColor * phase * lit + hazeColor ) * ( 1.0 - transmit ), transmit );
+}
+
+// Ambient occlusion from the depth buffer: points on a small hemisphere above the surface are
+// projected to the screen; those behind the visible depth (and not too far behind) are blocked.
+// Sunlit pixels keep most of their light, since occlusion only darkens the sky and bounce light.
+float ambientOcclusion( vec2 uv ) {
+	if ( aoParams.y <= 0.0 ) return 1.0;
+	float depth = texture2D( tDepth, uv ).r;
+	if ( depth >= 0.99999 ) return 1.0;
+	vec3 p = worldAt( uv, depth );
+	// the normal from the neighbours on the same surface: of each pair, the nearer in depth
+	vec2 e = fogTexel * 0.5;   // one full-resolution pixel
+	vec3 px0 = worldAt( uv - vec2( fogTexel.x, 0.0 ), texture2D( tDepth, uv - vec2( fogTexel.x, 0.0 ) ).r );
+	vec3 px1 = worldAt( uv + vec2( fogTexel.x, 0.0 ), texture2D( tDepth, uv + vec2( fogTexel.x, 0.0 ) ).r );
+	vec3 py0 = worldAt( uv - vec2( 0.0, fogTexel.y ), texture2D( tDepth, uv - vec2( 0.0, fogTexel.y ) ).r );
+	vec3 py1 = worldAt( uv + vec2( 0.0, fogTexel.y ), texture2D( tDepth, uv + vec2( 0.0, fogTexel.y ) ).r );
+	vec3 dx = dot( p - px0, p - px0 ) < dot( px1 - p, px1 - p ) ? p - px0 : px1 - p;
+	vec3 dy = dot( p - py0, p - py0 ) < dot( py1 - p, py1 - p ) ? p - py0 : py1 - p;
+	vec3 n = normalize( cross( dx, dy ) );
+	float dist = length( p - camPos );
+	if ( dot( n, camPos - p ) < 0.0 ) n = -n;
+	// a tangent frame turned by a per-pixel angle, so the few samples cover the hemisphere
+	float a = ign( gl_FragCoord.xy ) * 6.2832;
+	vec3 t0 = normalize( abs( n.y ) < 0.9 ? cross( n, vec3( 0.0, 1.0, 0.0 ) ) : cross( n, vec3( 1.0, 0.0, 0.0 ) ) );
+	vec3 b0 = cross( n, t0 );
+	vec3 t = t0 * cos( a ) + b0 * sin( a ), b = cross( n, t );
+	float blocked = 0.0;
+	for ( int i = 0; i < 10; i++ ) {
+		float fi = float( i );
+		float ang = fi * 2.39996;               // golden angle
+		float rr = sqrt( ( fi + 0.5 ) / 10.0 );  // spread over the disk
+		float h = 1.0 - rr * rr;                 // cosine-weighted height
+		vec3 d = ( t * cos( ang ) * rr + b * sin( ang ) * rr + n * sqrt( h ) ) * aoParams.x * ( 0.3 + 0.7 * fract( fi * 0.618 + ign( gl_FragCoord.yx ) ) );
+		vec4 c = viewProj * vec4( p + d + n * ( 0.02 + 0.004 * dist ), 1.0 );
+		vec2 suv = c.xy / c.w * 0.5 + 0.5;
+		float scene = linearDepth( texture2D( tDepth, suv ).r );
+		float behind = c.w - scene;
+		blocked += step( 0.02 + 0.006 * dist, behind ) * ( 1.0 - smoothstep( aoParams.x, aoParams.x * 2.5, behind ) );
+	}
+	float ao = 1.0 - blocked / 10.0;
+	ao = mix( 1.0, ao * ao, aoParams.y );
+	return mix( ao, 1.0, 0.6 * sunLit( p + n * 0.03 ) );
 }
