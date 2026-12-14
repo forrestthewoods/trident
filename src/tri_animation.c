@@ -55,6 +55,49 @@ void tri_keyframe_track_free(TriKeyframeTrack* track) {
     tri__free(track);
 }
 
+/* KeyframeTrack.optimize(): removes keyframes that equal both neighbours */
+TriKeyframeTrack* tri_keyframe_track_optimize(TriKeyframeTrack* track) {
+    float* times = track->times;
+    float* values = track->values;
+    int stride = tri_keyframe_track_get_value_size(track);
+    int lastIndex = track->timeCount - 1;
+    int writeIndex = 1;
+    for (int i = 1; i < lastIndex; i++) {
+        bool keep = false;
+        float time = times[i], timeNext = times[i + 1];
+        if (time != timeNext && (i != 1 || time != times[0])) {
+            int offset = i * stride, offsetP = offset - stride, offsetN = offset + stride;
+            for (int j = 0; j != stride; j++) {
+                float value = values[offset + j];
+                if (value != values[offsetP + j] || value != values[offsetN + j]) {
+                    keep = true;
+                    break;
+                }
+            }
+        }
+        if (keep) {
+            if (i != writeIndex) {
+                times[writeIndex] = times[i];
+                memmove(values + writeIndex * stride, values + i * stride, sizeof(float) * (size_t)stride);
+            }
+            writeIndex++;
+        }
+    }
+    if (lastIndex > 0) {
+        times[writeIndex] = times[lastIndex];
+        memmove(values + writeIndex * stride, values + lastIndex * stride, sizeof(float) * (size_t)stride);
+        writeIndex++;
+    }
+    track->timeCount = writeIndex;
+    track->valueCount = writeIndex * stride;
+    return track;
+}
+
+TriAnimationClip* tri_animation_clip_optimize(TriAnimationClip* clip) {
+    for (int i = 0; i < clip->trackCount; i++) tri_keyframe_track_optimize(clip->tracks[i]);
+    return clip;
+}
+
 TriAnimationClip* tri_animation_clip_new(const char* name, double duration, TriKeyframeTrack* const* tracks, int trackCount) {
     TriAnimationClip* c = (TriAnimationClip*)tri__alloc(sizeof(TriAnimationClip));
     snprintf(c->name, sizeof(c->name), "%s", name ? name : "");

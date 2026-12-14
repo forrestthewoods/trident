@@ -48,6 +48,7 @@ Working and tested against three.js:
 - **Renderer**: `render(scene, camera)`, animation loop, clear color, scene background, opaque/transparent sorting, antialias, instanced drawing, shadow maps (Basic and PCF) for directional and spot lights, `autoClear` / `clear` / `clearDepth` for overlays, one precompiled program per material type and vertex layout (no runtime shader compilation).
 - **Environment**: `scene.environment` / `scene.background` from an equirect texture, PMREMGenerator (r187 GGX VNDF + integration levels), CubeCamera, cube render targets with generated mipmaps, background blurriness/intensity.
 - **Animation**: AnimationMixer, AnimationAction (weights, fades, cross-fades with warping, loop/finished events, LoopOnce/Repeat/PingPong, additive blending), AnimationClip, Vector/Quaternion/Number KeyframeTracks (discrete, linear, glTF cubic spline).
+- **Post-processing**: EffectComposer, RenderPass, ShaderPass, UnrealBloomPass, OutputPass, FullScreenQuad, custom passes (TRI_PASS_FIELDS + methods).
 - **Skinning**: Bone, Skeleton (bone texture), SkinnedMesh (GPU skinning, shadows), SkeletonHelper.
 - **Loaders**: GLTFLoader (cgltf: meshes, PBR materials, textures and samplers, node hierarchy, skins, animations), UltraHDRLoader (gain-map JPEG HDR), Box3.
 - **Addons**: OrbitControls (mouse, wheel, touch, damping, autoRotate), Timer, ShadowMapViewer (without the name label), Stats.
@@ -56,7 +57,7 @@ Working and tested against three.js:
 MeshStandardMaterial (r187 PBR with the DFG LUT), textures, render targets and ACES tone mapping are
 covered by the loader_gltf pixel test. Written but not yet pixel-tested: TextureLoader / RGBELoader, fog.
 
-Next: post-processing and GPGPU (milestone demos 5 and 6), then the roadmap to the Afterlight demo.
+Next: GPGPU (milestone demo 6), then the roadmap to the Afterlight demo.
 
 ### Examples
 
@@ -68,6 +69,7 @@ Next: post-processing and GPGPU (milestone demos 5 and 6), then the roadmap to t
 | [shadowmap_viewer](examples/shadowmap_viewer/main.c) | [webgl_shadowmap_viewer](https://threejs.org/examples/#webgl_shadowmap_viewer) | light name labels are not drawn |
 | [loader_gltf](examples/loader_gltf/main.c) | [webgl_loader_gltf](https://threejs.org/examples/#webgl_loader_gltf) | `[` / `]` change backgroundBlurriness (the original uses lil-gui); loads synchronously |
 | [animation_skinning_blending](examples/animation_skinning_blending/main.c) | [webgl_animation_skinning_blending](https://threejs.org/examples/#webgl_animation_skinning_blending) | keys 1-4 cross-fade, K skeleton, P pause, N step, +/- speed (the original uses lil-gui) |
+| [postprocessing_unreal_bloom](examples/postprocessing_unreal_bloom/main.c) | [webgl_postprocessing_unreal_bloom](https://threejs.org/examples/#webgl_postprocessing_unreal_bloom) | T/G threshold, S/X strength, R/F radius, E/D exposure (the original uses lil-gui) |
 
 Assets live in `assets/` at the same paths as in three.js's `examples/` folder, and each example
 lists the ones it needs in `examples/<name>/assets.txt` (embedded in web builds, copied next to
@@ -147,6 +149,9 @@ The generated headers are committed, so you only need it after editing a shader.
 | `mixer.addEventListener('loop', fn)` | `tri_animation_mixer_add_event_listener(mixer, "loop", fn, user)` |
 | `gltf.animations[0]` | `gltf->animations[0]` (`gltf->animationCount`) |
 | `new THREE.SkeletonHelper(model)` | `tri_skeleton_helper_new(model)` |
+| `composer = new EffectComposer(renderer)`; `composer.addPass(new RenderPass(scene, camera))` | `composer = tri_effect_composer_new(renderer, NULL)`; `tri_effect_composer_add_pass(composer, tri_render_pass_new(scene, camera))` |
+| `new UnrealBloomPass(new THREE.Vector2(w, h), 1.5, 0.4, 0.85)`, `new OutputPass()` | `tri_unreal_bloom_pass_new(tri_vec2(w, h), 1.5f, 0.4f, 0.85f)`, `tri_output_pass_new()` |
+| `composer.render()` | `tri_effect_composer_render(composer, delta)` |
 | `new THREE.CubeCamera(near, far, rt)`; `cubeCamera.update(renderer, scene)` | `tri_cube_camera_new(near, far, rt)`; `tri_cube_camera_update(cam, renderer, scene)` |
 
 ShaderMaterial shaders stay in three.js's WebGL dialect: loose `uniform`s, `sampler2D`,

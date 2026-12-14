@@ -39,6 +39,7 @@ void tri__renderer_release_render_target(TriRenderTarget* target);
 /* Environment caches (tri_environment.c): cube / PMREM render targets made from a texture. */
 void tri__environment_release(TriTexture* texture);
 void tri__renderer_release_skeleton(TriSkeleton* skeleton);
+float tri__tone_mapping_id(TriToneMapping toneMapping);
 void* tri__object_new(size_t size, TriObjectType objectType, const char* type);
 void tri__skeleton_helper_update(TriSkeletonHelper* helper);
 TriRenderTarget* tri__environment_cube(TriRenderer* renderer, TriTexture* texture);

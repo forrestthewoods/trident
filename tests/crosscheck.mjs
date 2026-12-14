@@ -223,6 +223,10 @@ geoNoGroups('torus', new THREE.TorusGeometry(2, 0.5, 6, 10, 5.0));
         wa.getEffectiveWeight(), ra.getEffectiveTimeScale(), Math.fround(wa.time) + Math.fround(ra.time), loops);
     }
     put('animation_mixer', out);
+    {
+      const opt = new THREE.VectorKeyframeTrack('a.position', [0, 0.1, 0.2, 0.3, 0.4, 0.5], [1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3]).optimize();
+      put('keyframe_track_optimize', [opt.times.length, ...opt.times, ...opt.values]);
+    }
     aroot.updateMatrixWorld(true);
     const inv = new THREE.Matrix4(); inv.elements[12] = -1; inv.elements[13] = 0.5;
     const skel = new THREE.Skeleton([bnode], [inv]);

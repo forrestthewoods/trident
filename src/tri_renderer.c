@@ -220,6 +220,14 @@ void tri_renderer_set_clear_color(TriRenderer* r, uint32_t hex, float alpha) {
     TRI_R(r)->clearAlpha = alpha;
 }
 
+void tri_renderer_set_clear_color_value(TriRenderer* r, TriColor color, float alpha) {
+    TRI_R(r)->clearColor = color;
+    TRI_R(r)->clearAlpha = alpha;
+}
+TriColor tri_renderer_get_clear_color(TriRenderer* r) { return TRI_R(r)->clearColor; }
+float tri_renderer_get_clear_alpha(TriRenderer* r) { return TRI_R(r)->clearAlpha; }
+void tri_renderer_set_clear_alpha(TriRenderer* r, float alpha) { TRI_R(r)->clearAlpha = alpha; }
+
 void tri_renderer_set_title(TriRenderer* r, const char* title) {
     snprintf(TRI_R(r)->title, sizeof(TRI_R(r)->title), "%s", title ? title : "");
 }
@@ -1020,6 +1028,11 @@ static sg_pipeline tri__get_pipeline(TriRendererInternal* in, const TriPipelineK
     desc.depth.compare = (sg_compare_func)key->depthCompare;
     desc.depth.write_enabled = key->depthWrite != 0;
     desc.depth.pixel_format = (sg_pixel_format)key->depthFormat;
+    if (desc.depth.pixel_format == SG_PIXELFORMAT_NONE) {
+        /* a target without a depth buffer (three.js: depthBuffer false) */
+        desc.depth.compare = SG_COMPAREFUNC_ALWAYS;
+        desc.depth.write_enabled = false;
+    }
     desc.sample_count = key->sampleCount;
     desc.color_count = key->colorCount;
     for (int i = 0; i < key->colorCount; i++) {
@@ -1030,6 +1043,20 @@ static sg_pipeline tri__get_pipeline(TriRendererInternal* in, const TriPipelineK
             desc.colors[i].blend = (sg_blend_state){
                 .enabled = true,
                 .src_factor_rgb = SG_BLENDFACTOR_SRC_ALPHA, .dst_factor_rgb = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+                .src_factor_alpha = SG_BLENDFACTOR_ONE, .dst_factor_alpha = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+            };
+        } else if (key->blending == 3) {
+            /* AdditiveBlending, premultipliedAlpha */
+            desc.colors[i].blend = (sg_blend_state){
+                .enabled = true,
+                .src_factor_rgb = SG_BLENDFACTOR_ONE, .dst_factor_rgb = SG_BLENDFACTOR_ONE,
+                .src_factor_alpha = SG_BLENDFACTOR_ONE, .dst_factor_alpha = SG_BLENDFACTOR_ONE,
+            };
+        } else if (key->blending == 4) {
+            /* NormalBlending, premultipliedAlpha */
+            desc.colors[i].blend = (sg_blend_state){
+                .enabled = true,
+                .src_factor_rgb = SG_BLENDFACTOR_ONE, .dst_factor_rgb = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
                 .src_factor_alpha = SG_BLENDFACTOR_ONE, .dst_factor_alpha = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
             };
         } else if (key->blending == 2) {
@@ -1287,7 +1314,7 @@ static TriMaterialView tri__material_view(TriMaterial* m) {
 }
 
 /* three.js constants -> shader tone mapping ids (see toneMap() in the shader) */
-static float tri__tone_mapping_id(TriToneMapping t) {
+float tri__tone_mapping_id(TriToneMapping t) {
     switch (t) {
     case TRI_LINEAR_TONE_MAPPING: return 1;
     case TRI_REINHARD_TONE_MAPPING: return 2;
@@ -1377,8 +1404,8 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
     if (ctx->depthOnly) side = m->side == TRI_FRONT_SIDE ? TRI_BACK_SIDE : (m->side == TRI_BACK_SIDE ? TRI_FRONT_SIDE : TRI_DOUBLE_SIDE);
     key.cull = (uint8_t)(side == TRI_FRONT_SIDE ? SG_CULLMODE_BACK : (side == TRI_BACK_SIDE ? SG_CULLMODE_FRONT : SG_CULLMODE_NONE));
     if (!ctx->depthOnly) {
-        if (m->blending == TRI_ADDITIVE_BLENDING) key.blending = 2;
-        else if (m->blending == TRI_NORMAL_BLENDING && m->transparent) key.blending = 1;
+        if (m->blending == TRI_ADDITIVE_BLENDING) key.blending = m->premultipliedAlpha ? 3 : 2;
+        else if (m->blending == TRI_NORMAL_BLENDING && m->transparent) key.blending = m->premultipliedAlpha ? 4 : 1;
     }
     key.depthCompare = (uint8_t)(m->depthTest ? SG_COMPAREFUNC_LESS_EQUAL : SG_COMPAREFUNC_ALWAYS);
     key.depthWrite = m->depthWrite ? 1 : 0;
@@ -1543,8 +1570,8 @@ static void tri__draw_shader_item(TriRenderer* r, const TriRenderItem* item, con
 
     TriSide side = m->side;
     key.cull = (uint8_t)(side == TRI_FRONT_SIDE ? SG_CULLMODE_BACK : (side == TRI_BACK_SIDE ? SG_CULLMODE_FRONT : SG_CULLMODE_NONE));
-    if (m->blending == TRI_ADDITIVE_BLENDING) key.blending = 2;
-    else if (m->blending == TRI_NORMAL_BLENDING && m->transparent) key.blending = 1;
+    if (m->blending == TRI_ADDITIVE_BLENDING) key.blending = m->premultipliedAlpha ? 3 : 2;
+    else if (m->blending == TRI_NORMAL_BLENDING && m->transparent) key.blending = m->premultipliedAlpha ? 4 : 1;
     key.depthCompare = (uint8_t)(m->depthTest ? SG_COMPAREFUNC_LESS_EQUAL : SG_COMPAREFUNC_ALWAYS);
     key.depthWrite = m->depthWrite ? 1 : 0;
     key.colorWrite = m->colorWrite ? 1 : 0;

@@ -2,14 +2,20 @@
 // x: tone mapping (0 none, 1 Linear, 2 Reinhard, 3 Cineon, 4 ACESFilmic, 5 AgX, 6 Neutral),
 // y: toneMappingExposure, z: 1 for sRGB output. Tone mapping is 0 unless the material is
 // toneMapped and draws to the screen, like three.js's TONE_MAPPING define.
+// A shader can pick the tone mapping itself (OutputPass) by defining TRI_TONE_MAPPING_TYPE and
+// TRI_TONE_MAPPING_EXPOSURE before including this chunk.
+#ifndef TRI_TONE_MAPPING_TYPE
+#define TRI_TONE_MAPPING_TYPE tri_output.x
+#define TRI_TONE_MAPPING_EXPOSURE tri_output.y
+#endif
 vec3 RRTAndODTFit( vec3 v ) {
 	vec3 a = v * ( v + 0.0245786 ) - 0.000090537;
 	vec3 b = v * ( 0.983729 * v + 0.4329510 ) + 0.238081;
 	return a / b;
 }
 vec3 toneMapping( vec3 color ) {
-	float type = tri_output.x;
-	float exposure = tri_output.y;
+	float type = TRI_TONE_MAPPING_TYPE;
+	float exposure = TRI_TONE_MAPPING_EXPOSURE;
 	if ( type < 0.5 ) return color;
 	if ( type < 1.5 ) return clamp( exposure * color, 0.0, 1.0 );
 	if ( type < 2.5 ) { color *= exposure; return clamp( color / ( vec3( 1.0 ) + color ), 0.0, 1.0 ); }

@@ -21,6 +21,7 @@ license below unless noted otherwise:
 
 - `models/json/suzanne_buffergeometry.json`: Suzanne, the Blender monkey, as exported in the three.js repository.
 - `textures/equirectangular/royal_esplanade_2k.hdr.jpg`: Royal Esplanade HDRI from Poly Haven (CC0), as the UltraHDR JPEG in three.js.
+- `models/gltf/PrimaryIonDrive.glb`: the ion drive model from three.js's examples (r187).
 - `models/gltf/Soldier.glb`: the soldier character from three.js's examples (r187).
 - `models/gltf/DamagedHelmet/`: "Battle Damaged Sci-fi Helmet - PBR" by theblueturtle_, from the
   Khronos glTF-Sample-Assets repository. Its LICENSE lists CC-BY 4.0 and CC-BY-NC 4.0
@@ -36,7 +37,8 @@ DFG lookup table (src/tri_dfg_lut.h), OrbitControls (src/tri_controls.c), Camera
 (src/tri_object3d.c), ShadowMapViewer (src/tri_shadow_map_viewer.c, src/shaders/materials/),
 PMREMGenerator and CubeCamera (src/tri_environment.c, src/shaders/materials/environment.glsl,
 src/shaders/chunks/), UltraHDRLoader (src/tri_loader_ultrahdr.c), GLTFLoader's scene
-construction (src/tri_loader_gltf.c), the animation system (src/tri_animation.c) and
+construction (src/tri_loader_gltf.c), the animation system (src/tri_animation.c), post-processing (src/tri_postprocessing.c,
+src/shaders/materials/postprocessing.glsl) and
 Skeleton / SkinnedMesh / SkeletonHelper (src/tri_skeleton.c).
 
 ```

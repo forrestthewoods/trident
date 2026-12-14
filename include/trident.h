@@ -461,6 +461,7 @@ typedef enum TriSide {
     bool            toneMapped; \
     bool            flatShading;\
     bool            wireframe;  \
+    bool            premultipliedAlpha; \
     char            name[64]
 
 typedef struct TriMaterial { TRI_MATERIAL_FIELDS; } TriMaterial;
@@ -976,6 +977,11 @@ void  tri_renderer_get_size(TriRenderer* renderer, int* width, int* height);
 void  tri_renderer_set_pixel_ratio(TriRenderer* renderer, float ratio);
 float tri_renderer_get_pixel_ratio(TriRenderer* renderer);
 void  tri_renderer_set_clear_color(TriRenderer* renderer, uint32_t hexColor, float alpha);
+/* setClearColor(color, alpha) with a Color (linear), getClearColor(), get/setClearAlpha() */
+void     tri_renderer_set_clear_color_value(TriRenderer* renderer, TriColor color, float alpha);
+TriColor tri_renderer_get_clear_color(TriRenderer* renderer);
+float    tri_renderer_get_clear_alpha(TriRenderer* renderer);
+void     tri_renderer_set_clear_alpha(TriRenderer* renderer, float alpha);
 void  tri_renderer_set_title(TriRenderer* renderer, const char* title); /* window title (desktop) */
 void  tri_renderer_render(TriRenderer* renderer, void* scene, void* camera);
 /* renderer.setRenderTarget(target): NULL renders to the screen. */
@@ -1119,6 +1125,8 @@ TriKeyframeTrack* tri_vector_keyframe_track_new(const char* name, const float* t
 TriKeyframeTrack* tri_quaternion_keyframe_track_new(const char* name, const float* times, int timeCount, const float* values, int valueCount, TriInterpolation interpolation);
 int               tri_keyframe_track_get_value_size(const TriKeyframeTrack* track);
 void              tri_keyframe_track_free(TriKeyframeTrack* track);
+/* track.optimize(): drops keyframes equal to both neighbours (in place) */
+TriKeyframeTrack* tri_keyframe_track_optimize(TriKeyframeTrack* track);
 
 typedef struct TriAnimationClip {
     char                   name[64];
@@ -1135,6 +1143,8 @@ TriAnimationClip* tri_animation_clip_new(const char* name, double duration, TriK
 /* AnimationClip.findByName(clips, name) */
 TriAnimationClip* tri_animation_clip_find_by_name(TriAnimationClip* const* clips, int count, const char* name);
 void              tri_animation_clip_free(TriAnimationClip* clip);
+/* clip.optimize(): optimizes every track; call before creating actions for the clip */
+TriAnimationClip* tri_animation_clip_optimize(TriAnimationClip* clip);
 
 typedef struct TriAnimationMixer TriAnimationMixer;
 
@@ -1253,6 +1263,111 @@ TriPMREMGenerator* tri_pmrem_generator_new(TriRenderer* renderer);
 TriRenderTarget*   tri_pmrem_generator_from_equirectangular(TriPMREMGenerator* generator, TriTexture* equirectangular);
 TriRenderTarget*   tri_pmrem_generator_from_cubemap(TriPMREMGenerator* generator, TriTexture* cubemap);
 void               tri_pmrem_generator_dispose(TriPMREMGenerator* generator);
+
+/* -------------------------------------------------------------------------- */
+/*  Post-processing (examples/jsm/postprocessing)                              */
+/* -------------------------------------------------------------------------- */
+
+/* FullScreenQuad: one triangle covering the screen, drawn with any material. */
+typedef struct TriFullScreenQuad {
+    TriMesh* mesh;       /* set mesh->material to change the material (three.js: quad.material = m) */
+} TriFullScreenQuad;
+TriFullScreenQuad* tri_full_screen_quad_new(void* material);
+void               tri_full_screen_quad_render(TriFullScreenQuad* quad, TriRenderer* renderer);
+void               tri_full_screen_quad_dispose(TriFullScreenQuad* quad);  /* the material is not freed */
+
+/* Pass: the base of every pass. A custom pass starts with TRI_PASS_FIELDS and points
+   `methods` at its own render / setSize / dispose. */
+struct TriPass;
+typedef struct TriPassMethods {
+    void (*render)(struct TriPass* pass, TriRenderer* renderer, TriRenderTarget* writeBuffer, TriRenderTarget* readBuffer,
+                   double deltaTime, bool maskActive);
+    void (*setSize)(struct TriPass* pass, int width, int height);     /* may be NULL */
+    void (*dispose)(struct TriPass* pass);                            /* frees the pass; may be NULL */
+} TriPassMethods;
+
+#define TRI_PASS_FIELDS                                                    \
+    bool                  enabled;         /* default true */              \
+    bool                  needsSwap;       /* default true */              \
+    bool                  clear;           /* default false */             \
+    bool                  renderToScreen;  /* set by the composer */       \
+    const TriPassMethods* methods
+
+typedef struct TriPass { TRI_PASS_FIELDS; } TriPass;
+void tri_pass_set_size(void* pass, int width, int height);
+void tri_pass_render(void* pass, TriRenderer* renderer, TriRenderTarget* writeBuffer, TriRenderTarget* readBuffer, double deltaTime, bool maskActive);
+void tri_pass_dispose(void* pass);   /* pass.dispose(), and frees the pass */
+
+/* RenderPass(scene, camera): clearColor / clearAlpha apply when hasClearColor / clearAlpha >= 0. */
+typedef struct TriRenderPass {
+    TRI_PASS_FIELDS;
+    void*    scene;
+    void*    camera;
+    bool     hasClearColor;
+    TriColor clearColor;
+    float    clearAlpha;     /* < 0 = null (default) */
+    bool     clearDepth;     /* default false */
+} TriRenderPass;
+TriRenderPass* tri_render_pass_new(void* scene, void* camera);
+
+/* ShaderPass(material, textureID = "tDiffuse"): the material is owned by the pass. */
+typedef struct TriShaderPass {
+    TRI_PASS_FIELDS;
+    TriShaderMaterial* material;
+    char               textureID[32];
+    TriFullScreenQuad* _fsQuad;
+} TriShaderPass;
+TriShaderPass* tri_shader_pass_new(TriShaderMaterial* material, const char* textureID);
+/* new ShaderMaterial(CopyShader) (uniforms tDiffuse, opacity = 1) */
+TriShaderMaterial* tri_copy_shader_material_new(void);
+
+/* UnrealBloomPass(resolution, strength, radius, threshold) */
+typedef struct TriUnrealBloomPass {
+    TRI_PASS_FIELDS;
+    float      strength, radius, threshold;
+    TriVector2 resolution;
+    TriColor   clearColor;          /* black */
+    TriVector3 bloomTintColors[5];  /* white */
+    int        nMips;               /* 5 */
+    struct TriUnrealBloomState* _state;
+} TriUnrealBloomPass;
+TriUnrealBloomPass* tri_unreal_bloom_pass_new(TriVector2 resolution, float strength, float radius, float threshold);
+
+/* OutputPass: tone mapping and output color space conversion of the renderer's settings. */
+typedef struct TriOutputPass {
+    TRI_PASS_FIELDS;
+    TriShaderMaterial* material;
+    TriFullScreenQuad* _fsQuad;
+} TriOutputPass;
+TriOutputPass* tri_output_pass_new(void);
+
+/* EffectComposer(renderer, renderTarget): renderTarget NULL makes HalfFloat targets at the
+   renderer's size times its pixel ratio. Passes are not owned (free them with tri_pass_dispose). */
+typedef struct TriEffectComposer {
+    TriRenderer*     renderer;
+    TriRenderTarget* renderTarget1;
+    TriRenderTarget* renderTarget2;
+    TriRenderTarget* writeBuffer;
+    TriRenderTarget* readBuffer;
+    bool             renderToScreen;   /* default true */
+    TriPass**        passes;
+    int              passCount;
+    int              _passCapacity;
+    int              _width, _height;
+    float            _pixelRatio;
+    TriRenderTargetOptions _options;
+} TriEffectComposer;
+TriEffectComposer* tri_effect_composer_new(TriRenderer* renderer, TriRenderTarget* renderTarget);
+void tri_effect_composer_add_pass(TriEffectComposer* composer, void* pass);
+void tri_effect_composer_insert_pass(TriEffectComposer* composer, void* pass, int index);
+void tri_effect_composer_remove_pass(TriEffectComposer* composer, void* pass);
+bool tri_effect_composer_is_last_enabled_pass(const TriEffectComposer* composer, int passIndex);
+void tri_effect_composer_swap_buffers(TriEffectComposer* composer);
+/* composer.render(deltaTime): deltaTime (seconds) is handed to the passes */
+void tri_effect_composer_render(TriEffectComposer* composer, double deltaTime);
+void tri_effect_composer_set_size(TriEffectComposer* composer, int width, int height);
+void tri_effect_composer_set_pixel_ratio(TriEffectComposer* composer, float pixelRatio);
+void tri_effect_composer_dispose(TriEffectComposer* composer);
 
 /* Stats (stats.js): shows FPS in the page (web) or the window title (desktop). */
 typedef struct TriStats TriStats;

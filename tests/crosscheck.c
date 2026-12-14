@@ -340,6 +340,18 @@ int main(void) {
             animOut[k++] = (float)loops;
         }
         out_floats("animation_mixer", animOut, k);
+        {
+            const float ot5[6] = { 0, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f };
+            const float ov5[12] = { 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3 };
+            TriKeyframeTrack* opt = tri_vector_keyframe_track_new("a.position", ot5, 6, ov5, 12, 0);
+            tri_keyframe_track_optimize(opt);
+            float optOut[20]; int ok2 = 0;
+            optOut[ok2++] = (float)opt->timeCount;
+            for (int i = 0; i < opt->timeCount; i++) optOut[ok2++] = opt->times[i];
+            for (int i = 0; i < opt->valueCount; i++) optOut[ok2++] = opt->values[i];
+            out_floats("keyframe_track_optimize", optOut, ok2);
+            tri_keyframe_track_free(opt);
+        }
         /* Skeleton.update: bone matrices after the mixer moved the bones */
         tri_object3d_update_matrix_world(aroot, true);
         TriBone* sbones[1] = { bnode };
