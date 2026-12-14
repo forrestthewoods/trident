@@ -18,6 +18,9 @@ Steps:
      Node and Playwright; NODE_PATH must reach the playwright package).
   3. pack: pack_scene.py turns the export into assets/afterlight/scene.bin and
      assets/afterlight/light/volume.rgba, plus .gz copies for the web build.
+  4. loose textures: a few textures the scene uses (the graffiti sheets) are served as
+     plain files rather than in a packet; any the scene names that are still missing are
+     fetched one by one (a few are drawn by the page at run time and stay missing).
 """
 import gzip, json, os, re, shutil, subprocess, sys, tempfile, urllib.request
 
@@ -60,6 +63,37 @@ def fetch_textures():
     print(f"textures: {count}")
 
 
+def scene_texture_paths():
+    """The map and normalMap paths of scene.bin's materials (layout: see pack_scene.py)."""
+    import struct
+    with open(os.path.join(OUT, "scene.bin"), "rb") as f:
+        data = f.read()
+    materials = struct.unpack_from("<I", data, 4)[0]
+    paths = set()
+    for i in range(materials):
+        o = 16 + i * 224
+        for start, size in ((32, 64), (96, 64)):
+            p = data[o + start:o + start + size].split(b"\0")[0].decode()
+            if p:
+                paths.add(p)
+    return sorted(paths)
+
+
+def fetch_loose_textures():
+    count = 0
+    for p in scene_texture_paths():
+        if os.path.exists(os.path.join(OUT, p.lstrip("/"))):
+            continue
+        try:
+            data = get(p.lstrip("/"))
+        except Exception:
+            continue
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            save(p.lstrip("/"), data)
+            count += 1
+    print(f"loose textures: {count}")
+
+
 def gzip_copy(rel):
     src = os.path.join(OUT, rel)
     with open(src, "rb") as f, gzip.open(src + ".gz", "wb", compresslevel=9) as g:
@@ -75,6 +109,7 @@ def main():
         subprocess.check_call([sys.executable, os.path.join(HERE, "pack_scene.py"), export, os.path.join(OUT, "scene.bin")])
     finally:
         shutil.rmtree(export, ignore_errors=True)
+    fetch_loose_textures()
     gzip_copy("scene.bin")
     gzip_copy(os.path.join("light", "volume.rgba"))
     print("done:", OUT)

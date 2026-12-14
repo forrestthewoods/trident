@@ -110,3 +110,7 @@ afterlight/surface/tile-n.webp
 afterlight/surface/tile.webp
 afterlight/surface/wood-n.webp
 afterlight/surface/wood.webp
+afterlight/art/graf-pieces.webp
+afterlight/art/graf-scraps.webp
+afterlight/art/graf-sprays.webp
+afterlight/art/infirmary-forms.webp
