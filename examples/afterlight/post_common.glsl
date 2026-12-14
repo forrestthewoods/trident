@@ -45,6 +45,7 @@ uniform vec4 autoExposure;       // x: log2 luminance that keeps the base exposu
 varying vec2 vUv;
 
 #define STEPS 20
+uniform float quality;           // 1: full; below 0.75: fewer shaft and occlusion samples (phones)
 
 float ign( vec2 p ) { // interleaved gradient noise: a well spread per-pixel offset
 	return fract( 52.9829189 * fract( dot( p, vec2( 0.06711056, 0.00583715 ) ) ) );
@@ -237,14 +238,16 @@ vec4 fogTerms( vec2 uv ) {
 	float dist = length( dir );
 	dir /= max( dist, 1e-4 );
 	float len = min( dist, maxDistance );
-	float stepLen = len / float( STEPS );
+	int steps = quality < 0.75 ? 12 : STEPS;
+	float stepLen = len / float( steps );
 	float t = ign( gl_FragCoord.xy ) * stepLen;
 	float lit = 0.0;
 	for ( int i = 0; i < STEPS; i++ ) {
+		if ( i >= steps ) break;
 		lit += sunLit( camPos + dir * t );
 		t += stepLen;
 	}
-	lit /= float( STEPS );
+	lit /= float( steps );
 	float g = 0.6;
 	float mu = dot( dir, sunDir );
 	float phase = ( 1.0 - g * g ) / ( 12.566 * pow( 1.0 + g * g - 2.0 * g * mu, 1.5 ) );
@@ -277,10 +280,12 @@ float ambientOcclusion( vec2 uv ) {
 	vec3 b0 = cross( n, t0 );
 	vec3 t = t0 * cos( a ) + b0 * sin( a ), b = cross( n, t );
 	float blocked = 0.0;
+	int samples = quality < 0.75 ? 6 : 10;
 	for ( int i = 0; i < 10; i++ ) {
+		if ( i >= samples ) break;
 		float fi = float( i );
 		float ang = fi * 2.39996;               // golden angle
-		float rr = sqrt( ( fi + 0.5 ) / 10.0 );  // spread over the disk
+		float rr = sqrt( ( fi + 0.5 ) / float( samples ) );  // spread over the disk
 		float h = 1.0 - rr * rr;                 // cosine-weighted height
 		vec3 d = ( t * cos( ang ) * rr + b * sin( ang ) * rr + n * sqrt( h ) ) * aoParams.x * ( 0.3 + 0.7 * fract( fi * 0.618 + ign( gl_FragCoord.yx ) ) );
 		vec4 c = viewProj * vec4( p + d + n * ( 0.02 + 0.004 * dist ), 1.0 );
@@ -289,7 +294,7 @@ float ambientOcclusion( vec2 uv ) {
 		float behind = c.w - scene;
 		blocked += step( 0.02 + 0.006 * dist, behind ) * ( 1.0 - smoothstep( aoParams.x, aoParams.x * 2.5, behind ) );
 	}
-	float ao = 1.0 - blocked / 10.0;
+	float ao = 1.0 - blocked / float( samples );
 	ao = mix( 1.0, ao * ao, aoParams.y );
 	return mix( ao, 1.0, 0.6 * sunLit( p + n * 0.03 ) );
 }

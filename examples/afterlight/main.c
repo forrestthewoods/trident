@@ -935,6 +935,11 @@ static void build_post(void) {
     const char* aeParam = tri_url_search_param("ae");
     if (aeParam) sscanf(aeParam, "%f,%f,%f,%f", &ae[0], &ae[1], &ae[2], &ae[3]);
     tri_shader_material_set_vec4(postMaterial, "autoExposure", tri_vec4(ae[0], ae[1], ae[2], ae[3]));
+    /* quality=0..1: phones (narrow screens) take fewer shaft, reflection and occlusion samples */
+    float quality = tri_window_inner_width() < 900 ? 0.5f : 1.0f;
+    const char* qParam = tri_url_search_param("quality");
+    if (qParam) quality = (float)atof(qParam);
+    post_set_float("quality", quality);
     /* ao=radius,strength: screen-space ambient occlusion */
     float ao[2] = { 0.45f, 0.8f };
     const char* aoParam = tri_url_search_param("ao");
