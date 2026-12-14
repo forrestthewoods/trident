@@ -243,7 +243,33 @@ int main(void) {
     float spotDefaults[6] = { spot->position.x, spot->position.y, spot->position.z, spot->shadow->mapSize.x, spot->shadow->camera->objectType == TRI_PERSPECTIVE_CAMERA ? ((TriPerspectiveCamera*)spot->shadow->camera)->fov : 0, spot->shadow->bias };
     out_floats("spot_light_defaults", spotDefaults, 6);
 
+    /* CameraHelper of an orthographic and a perspective shadow camera, and THREE.Timer */
+    TriDirectionalLight* hdl = tri_directional_light_new(0xffffff, 3);
+    TriOrthographicCamera* hoc = (TriOrthographicCamera*)hdl->shadow->camera;
+    hoc->near = 1; hoc->far = 10; hoc->left = -15; hoc->right = 15; hoc->top = 15; hoc->bottom = -15;
+    tri_camera_update_projection_matrix(hoc);
+    TriCameraHelper* ho = tri_camera_helper_new(hoc);
+    TriBufferAttribute* hop = tri_buffer_geometry_get_attribute(ho->geometry, "position");
+    TriBufferAttribute* hoc2 = tri_buffer_geometry_get_attribute(ho->geometry, "color");
+    out_floats("camera_helper_ortho_position", (float*)hop->array, hop->count * 3);
+    out_floats("camera_helper_color", (float*)hoc2->array, hoc2->count * 3);
+    TriPerspectiveCamera* hpc = tri_perspective_camera_new(36, 1, 8, 30);
+    TriCameraHelper* hp = tri_camera_helper_new(hpc);
+    TriBufferAttribute* hpp = tri_buffer_geometry_get_attribute(hp->geometry, "position");
+    out_floats("camera_helper_persp_position", (float*)hpp->array, hpp->count * 3);
+    TriTimer timer = tri_timer();
+    float timerOut[6];
+    tri_timer_update(&timer, 16.6667); timerOut[0] = tri_timer_get_delta(&timer); timerOut[1] = tri_timer_get_elapsed(&timer);
+    tri_timer_update(&timer, 50); timerOut[2] = tri_timer_get_delta(&timer); timerOut[3] = tri_timer_get_elapsed(&timer);
+    tri_timer_update(&timer, 1000); timerOut[4] = tri_timer_get_delta(&timer); timerOut[5] = tri_timer_get_elapsed(&timer);
+    out_floats("timer", timerOut, 6);
+
     printf("\n}\n");
+
+    tri_object3d_free(ho);
+    tri_object3d_free(hp);
+    tri_object3d_free(hdl);
+    tri_object3d_free(hpc);
 
     /* release everything, so sanitizer builds can check the free functions for leaks */
     tri_object3d_free(scene); /* frees parent, child and looker too */

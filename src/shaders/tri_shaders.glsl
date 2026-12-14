@@ -304,11 +304,9 @@ vec2 vogelDiskSample(int sampleIndex, int samplesCount, float phi) {
     return vec2(cos(theta), sin(theta)) * r;
 }
 
+// Render targets use the GL layout on every backend (the renderer flips rendering into
+// targets on D3D11 and Metal), so no per-backend flip is needed when sampling them.
 float sampleShadowMap(int index, vec3 coord) {
-    // GL textures have their origin at the bottom-left, D3D11 and Metal at the top-left
-#if !SOKOL_GLSL
-    coord.y = 1.0 - coord.y;
-#endif
     if (index == 0) return texture(sampler2DShadow(shadowMap0, shadowSampler), coord);
     return texture(sampler2DShadow(shadowMap1, shadowSampler), coord);
 }
@@ -676,12 +674,13 @@ void main() {
 }
 @end
 
-// depth-only pass for shadow maps
+// shadow map pass: MeshDepthMaterial with BasicDepthPacking writes 1 - depth to color
+// (what ShadowMapViewer shows); the depth attachment is what lighting samples
 @fs fs_depth
 @include_block fs_common
 void main() {
     if (maps1.w > 0.0 && getDiffuseColor().a < maps1.w) discard;
-    frag_color = vec4(1.0);
+    frag_color = vec4(vec3(1.0 - gl_FragCoord.z), 1.0);
 }
 @end
 

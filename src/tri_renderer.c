@@ -15,6 +15,7 @@
 #include "sokol_app.h"
 #include "sokol_glue.h"
 #include "shaders/tri_shaders.glsl.h"
+#include "shaders/materials/clear_depth.glsl.h"
 #include "tri_dfg_lut.h"
 
 /* -------------------------------------------------------------------------- */
@@ -32,6 +33,7 @@ enum { TRI_VARIANT_STD, TRI_VARIANT_INST, TRI_VARIANT_SKIN, TRI_VARIANT_COUNT };
 #define TRI_MAX_POINT_LIGHTS 4
 #define TRI_MAX_SPOT_LIGHTS 4
 #define TRI_MAX_SHADOWS 2
+#define TRI_MAX_CUSTOM_PROGRAMS 64
 
 typedef const sg_shader_desc* (*TriShaderDescFn)(sg_backend);
 
@@ -52,6 +54,9 @@ typedef struct TriProgram {
 /* Everything that selects a sokol pipeline object. Zero-initialised before filling,
    so it can be compared with memcmp. */
 typedef struct TriPipelineKey {
+    const TriShaderSource* custom; /* ShaderMaterial program, or NULL */
+    uint8_t attrFormat[8];  /* ShaderMaterial: sg_vertex_format per attribute slot */
+    uint8_t instanceMask;   /* ShaderMaterial: per-instance attribute slots */
     uint8_t program;
     uint8_t cull;          /* sg_cull_mode */
     uint8_t blending;      /* 0 none, 1 normal, 2 additive */
@@ -64,6 +69,8 @@ typedef struct TriPipelineKey {
     uint8_t depthFormat;
     uint8_t sampleCount;
     uint8_t colorCount;
+    uint8_t primitive;     /* sg_primitive_type */
+    uint8_t flipY;         /* render-target pass on a backend with a top-left origin */
 } TriPipelineKey;
 
 typedef struct TriRenderItem {
@@ -87,6 +94,7 @@ typedef struct TriPassInfo {
     int             colorCount;
     int             width, height;
     bool            isScreen;
+    bool            flipY;  /* see tri__begin_pass */
 } TriPassInfo;
 
 typedef struct TriRendererInternal {
@@ -104,6 +112,8 @@ typedef struct TriRendererInternal {
     TriProgram programs[TRI_PROGRAM_COUNT + 1];
     int        programCount;
     struct { TriPipelineKey key; sg_pipeline pipeline; } pipelines[TRI_MAX_PIPELINES];
+    struct { const TriShaderSource* source; sg_shader shader; } customPrograms[TRI_MAX_CUSTOM_PROGRAMS];
+    int        customProgramCount;
     int        pipelineCount;
     struct { uint32_t key; sg_sampler sampler; } samplers[TRI_MAX_SAMPLERS];
     int        samplerCount;
@@ -115,7 +125,8 @@ typedef struct TriRendererInternal {
     /* fallback resources for unused bind slots */
     sg_image   whiteImage, cubeImage, depthImage, dfgImage, boneImage;
     sg_view    whiteView, cubeView, depthView, dfgView, boneView;
-    sg_sampler linearSampler, nearestSampler, shadowSampler;
+    sg_sampler linearSampler, nearestSampler, shadowSampler, shadowSamplerNearest;
+    bool       topLeftOrigin; /* D3D11 / Metal: render targets are flipped to the GL layout */
 
     /* pass state */
     TriRenderTarget* currentTarget;  /* setRenderTarget */
@@ -334,6 +345,13 @@ static void tri__gfx_init(void) {
         .min_filter = SG_FILTER_LINEAR, .mag_filter = SG_FILTER_LINEAR,
         .wrap_u = SG_WRAP_CLAMP_TO_EDGE, .wrap_v = SG_WRAP_CLAMP_TO_EDGE,
         .compare = SG_COMPAREFUNC_LESS_EQUAL, .label = "trident-shadow-sampler" });
+    /* BasicShadowMap: one unfiltered depth comparison */
+    in->shadowSamplerNearest = sg_make_sampler(&(sg_sampler_desc){
+        .min_filter = SG_FILTER_NEAREST, .mag_filter = SG_FILTER_NEAREST,
+        .wrap_u = SG_WRAP_CLAMP_TO_EDGE, .wrap_v = SG_WRAP_CLAMP_TO_EDGE,
+        .compare = SG_COMPAREFUNC_LESS_EQUAL, .label = "trident-shadow-sampler-nearest" });
+    sg_backend backend = sg_query_backend();
+    in->topLeftOrigin = !(backend == SG_BACKEND_GLCORE || backend == SG_BACKEND_GLES3);
 
     /* fullscreen triangle for backgrounds */
     float tri[9] = { -1, -1, 0, 3, -1, 0, -1, 3, 0 };
@@ -671,19 +689,23 @@ static sg_color tri__clear_value(TriRendererInternal* in, TriColor c, float a, b
 }
 
 /* Opens a pass on `target` (NULL = screen). clear: clear color and depth. */
-static void tri__begin_pass(TriRendererInternal* in, TriRenderTarget* target, bool clear, TriColor clearColor, float clearAlpha) {
+/* sokol clears only when a pass begins, so renderer.clear*() starts a new pass on the current
+   target that clears the requested buffers and keeps the rest. */
+static void tri__begin_pass_ex(TriRendererInternal* in, TriRenderTarget* target, bool clearColorBuf, bool clearDepthBuf,
+                               TriColor clearColor, float clearAlpha) {
     tri__end_pass(in);
     sg_pass pass = { 0 };
     bool toScreen = target == NULL;
-    sg_load_action load = clear ? SG_LOADACTION_CLEAR : SG_LOADACTION_LOAD;
-    if (toScreen && !in->screenPassDone) load = SG_LOADACTION_CLEAR; /* the drawing buffer starts undefined */
+    sg_load_action loadColor = clearColorBuf ? SG_LOADACTION_CLEAR : SG_LOADACTION_LOAD;
+    sg_load_action loadDepth = clearDepthBuf ? SG_LOADACTION_CLEAR : SG_LOADACTION_LOAD;
+    if (toScreen && !in->screenPassDone) loadColor = loadDepth = SG_LOADACTION_CLEAR; /* the drawing buffer starts undefined */
     for (int i = 0; i < SG_MAX_COLOR_ATTACHMENTS; i++) {
-        pass.action.colors[i].load_action = load;
+        pass.action.colors[i].load_action = loadColor;
         pass.action.colors[i].clear_value = tri__clear_value(in, clearColor, clearAlpha, toScreen);
     }
-    pass.action.depth.load_action = load;
+    pass.action.depth.load_action = loadDepth;
     pass.action.depth.clear_value = 1.0f;
-    pass.action.stencil.load_action = load;
+    pass.action.stencil.load_action = loadDepth;
     if (toScreen) {
         pass.swapchain = sglue_swapchain();
         pass.label = "trident-screen";
@@ -694,6 +716,7 @@ static void tri__begin_pass(TriRendererInternal* in, TriRenderTarget* target, bo
         in->pass.width = sapp_width();
         in->pass.height = sapp_height();
         in->pass.isScreen = true;
+        in->pass.flipY = false;
         in->openPass = 1;
         in->screenPassDone = true;
     } else {
@@ -710,23 +733,43 @@ static void tri__begin_pass(TriRendererInternal* in, TriRenderTarget* target, bo
         in->pass.width = target->width;
         in->pass.height = target->height;
         in->pass.isScreen = false;
+        /* GL stores images bottom row first, D3D11 and Metal top row first. Rendering into
+           targets upside down on the latter keeps every render target in the GL layout, so
+           sampling them (post-processing, shadow maps, ShaderMaterial) works the same everywhere. */
+        in->pass.flipY = in->topLeftOrigin;
         in->openPass = 2;
         in->openTarget = target;
     }
     sg_begin_pass(&pass);
 }
 
+static void tri__begin_pass(TriRendererInternal* in, TriRenderTarget* target, bool clear, TriColor clearColor, float clearAlpha) {
+    tri__begin_pass_ex(in, target, clear, clear, clearColor, clearAlpha);
+}
+
 static void tri__apply_viewport(TriRendererInternal* in) {
     float scale = in->pass.isScreen ? sapp_dpi_scale() : 1.0f;
+    /* three.js rectangles have a bottom-left origin; in a flipped target pass that is the
+       top-left of the backend's own image */
+    bool topLeft = in->pass.flipY;
     if (in->viewportSet) {
-        sg_apply_viewportf(in->viewport[0] * scale, in->viewport[1] * scale, in->viewport[2] * scale, in->viewport[3] * scale, false);
+        sg_apply_viewportf(in->viewport[0] * scale, in->viewport[1] * scale, in->viewport[2] * scale, in->viewport[3] * scale, topLeft);
     } else if (!in->pass.isScreen && in->openTarget) {
         TriRenderTarget* t = in->openTarget;
-        sg_apply_viewport(t->viewport.x, t->viewport.y, t->viewport.z, t->viewport.w, false);
+        sg_apply_viewport(t->viewport.x, t->viewport.y, t->viewport.z, t->viewport.w, topLeft);
     }
     if (in->scissorTest && in->scissorSet) {
-        sg_apply_scissor_rectf(in->scissor[0] * scale, in->scissor[1] * scale, in->scissor[2] * scale, in->scissor[3] * scale, false);
+        sg_apply_scissor_rectf(in->scissor[0] * scale, in->scissor[1] * scale, in->scissor[2] * scale, in->scissor[3] * scale, topLeft);
     }
+}
+
+/* The projection used for drawing: flipped vertically in flipped target passes. */
+static TriMatrix4 tri__pass_projection(const TriRendererInternal* in, const TriMatrix4* projection) {
+    TriMatrix4 p = *projection;
+    if (in->pass.flipY) {
+        for (int c = 0; c < 4; c++) p.elements[c * 4 + 1] = -p.elements[c * 4 + 1];
+    }
+    return p;
 }
 
 void tri_renderer_clear(TriRenderer* r) {
@@ -735,20 +778,131 @@ void tri_renderer_clear(TriRenderer* r) {
     tri__begin_pass(in, in->currentTarget, true, in->clearColor, in->clearAlpha);
 }
 
+static sg_pipeline tri__get_pipeline(TriRendererInternal* in, const TriPipelineKey* key);
+static void tri__pass_key(const TriRendererInternal* in, TriPipelineKey* key);
+
+void tri_renderer_clear_depth(TriRenderer* r) {
+    TriRendererInternal* in = TRI_R(r);
+    if (!in->gfxReady) return;
+    bool open = (in->openPass == 1 && !in->currentTarget) || (in->openPass == 2 && in->openTarget == in->currentTarget);
+    if (!open || in->pass.depthFormat == SG_PIXELFORMAT_NONE) {
+        tri__begin_pass_ex(in, in->currentTarget, false, true, in->clearColor, in->clearAlpha);
+        return;
+    }
+    /* Inside an open pass: draw a far-plane triangle that only writes depth. Restarting the
+       pass with a depth clear would need the color contents preserved, which MSAA swapchains
+       don't guarantee on every backend. */
+    TriPipelineKey key;
+    memset(&key, 0, sizeof(key));
+    key.custom = &tri_shader_clear_depth;
+    key.attrFormat[0] = SG_VERTEXFORMAT_FLOAT3;
+    key.cull = SG_CULLMODE_NONE;
+    key.depthCompare = SG_COMPAREFUNC_ALWAYS;
+    key.depthWrite = 1;
+    key.colorWrite = 0;
+    key.indexType = SG_INDEXTYPE_NONE;
+    tri__pass_key(in, &key);
+    key.flipY = 0;
+    sg_apply_pipeline(tri__get_pipeline(in, &key));
+    sg_apply_viewport(0, 0, in->pass.width, in->pass.height, false);
+    sg_bindings bind = { 0 };
+    bind.vertex_buffers[0] = in->fullscreenBuffer;
+    sg_apply_bindings(&bind);
+    float block[4] = { 1, 1, 0, 0 }; /* tri_flip */
+    sg_apply_uniforms(0, &SG_RANGE(block));
+    sg_draw(0, 3, 1);
+    tri__apply_viewport(in);
+}
+
+void tri_renderer_clear_color(TriRenderer* r) {
+    TriRendererInternal* in = TRI_R(r);
+    if (!in->gfxReady) return;
+    tri__begin_pass_ex(in, in->currentTarget, true, false, in->clearColor, in->clearAlpha);
+}
+
 /* -------------------------------------------------------------------------- */
 /* Pipelines                                                                   */
 /* -------------------------------------------------------------------------- */
+
+/* ShaderMaterial programs: sg_shader_desc from the data that tools/compile_shader_material.py
+   generated. Bind slots: uniform block = stage (0 vertex, 1 fragment); views, samplers and
+   pairs share one slot per texture; the backend register numbers equal the slots. */
+static sg_shader tri__custom_shader(TriRendererInternal* in, const TriShaderSource* src) {
+    for (int i = 0; i < in->customProgramCount; i++)
+        if (in->customPrograms[i].source == src) return in->customPrograms[i].shader;
+    int b;
+    switch (sg_query_backend()) {
+    case SG_BACKEND_GLCORE: b = 0; break;
+    case SG_BACKEND_GLES3: b = 1; break;
+    case SG_BACKEND_D3D11: b = 2; break;
+    case SG_BACKEND_METAL_MACOS: b = 3; break;
+    default: TRI_LOG_ERROR("ShaderMaterial is not supported on this backend"); return (sg_shader){ 0 };
+    }
+    sg_shader_desc d = { 0 };
+    d.vertex_func.source = src->vertex[b];
+    d.fragment_func.source = src->fragment[b];
+    if (b == 2) { d.vertex_func.d3d11_target = "vs_5_0"; d.fragment_func.d3d11_target = "ps_5_0"; }
+    if (b == 3) { d.vertex_func.entry = "main0"; d.fragment_func.entry = "main0"; }
+    for (int i = 0; i < src->attributeCount && i < SG_MAX_VERTEX_ATTRIBUTES; i++) {
+        if (!src->attributes[i].live) continue;
+        d.attrs[i].base_type = SG_SHADERATTRBASETYPE_FLOAT;
+        d.attrs[i].glsl_name = src->attributes[i].name;
+        d.attrs[i].hlsl_sem_name = "TEXCOORD";
+        d.attrs[i].hlsl_sem_index = (uint8_t)i;
+    }
+    for (int s = 0; s < 2; s++) {
+        if (!src->blockSize[s]) continue;
+        sg_shader_uniform_block* ub = &d.uniform_blocks[s];
+        ub->stage = s == 0 ? SG_SHADERSTAGE_VERTEX : SG_SHADERSTAGE_FRAGMENT;
+        ub->size = src->blockSize[s];
+        ub->layout = SG_UNIFORMLAYOUT_STD140;
+        ub->hlsl_register_b_n = (uint8_t)s;
+        ub->msl_buffer_n = (uint8_t)s;
+        ub->glsl_uniforms[0].type = SG_UNIFORMTYPE_FLOAT4;
+        ub->glsl_uniforms[0].array_count = (uint16_t)(src->blockSize[s] / 16);
+        ub->glsl_uniforms[0].glsl_name = src->blockGlslName[s];
+    }
+    for (int i = 0; i < src->textureCount; i++) {
+        const TriShaderTextureInfo* t = &src->textures[i];
+        if (!t->live) continue;
+        sg_shader_stage stage = t->stage == 0 ? SG_SHADERSTAGE_VERTEX : SG_SHADERSTAGE_FRAGMENT;
+        d.views[t->slot].texture = (sg_shader_texture_view){
+            .stage = stage, .image_type = t->cube ? SG_IMAGETYPE_CUBE : SG_IMAGETYPE_2D,
+            .sample_type = SG_IMAGESAMPLETYPE_FLOAT, .hlsl_register_t_n = t->slot, .msl_texture_n = t->slot };
+        d.samplers[t->slot] = (sg_shader_sampler){
+            .stage = stage, .sampler_type = SG_SAMPLERTYPE_FILTERING, .hlsl_register_s_n = t->slot, .msl_sampler_n = t->slot };
+        d.texture_sampler_pairs[t->slot] = (sg_shader_texture_sampler_pair){
+            .stage = stage, .view_slot = t->slot, .sampler_slot = t->slot, .glsl_name = t->glslName };
+    }
+    d.label = src->name;
+    sg_shader shd = sg_make_shader(&d);
+    if (in->customProgramCount < TRI_MAX_CUSTOM_PROGRAMS) {
+        in->customPrograms[in->customProgramCount].source = src;
+        in->customPrograms[in->customProgramCount].shader = shd;
+        in->customProgramCount++;
+    } else {
+        TRI_LOG_ERROR("too many ShaderMaterial programs (max %d)", TRI_MAX_CUSTOM_PROGRAMS);
+    }
+    return shd;
+}
 
 static sg_pipeline tri__get_pipeline(TriRendererInternal* in, const TriPipelineKey* key) {
     for (int i = 0; i < in->pipelineCount; i++)
         if (memcmp(&in->pipelines[i].key, key, sizeof(*key)) == 0) return in->pipelines[i].pipeline;
 
-    TriProgram* prog = tri__program(in, key->program);
     sg_pipeline_desc desc = { 0 };
-    desc.shader = prog->shader;
-    if (key->program == TRI_PROGRAM_BACKGROUND) {
+    if (key->custom) {
+        desc.shader = tri__custom_shader(in, key->custom);
+        for (int i = 0; i < 8; i++) {
+            if (!key->attrFormat[i]) continue;
+            desc.layout.attrs[i] = (sg_vertex_attr_state){ .buffer_index = i, .format = (sg_vertex_format)key->attrFormat[i] };
+            if (key->instanceMask & (1u << i)) desc.layout.buffers[i].step_func = SG_VERTEXSTEP_PER_INSTANCE;
+        }
+    } else if (key->program == TRI_PROGRAM_BACKGROUND) {
+        desc.shader = tri__program(in, key->program)->shader;
         desc.layout.attrs[ATTR_background_position] = (sg_vertex_attr_state){ .buffer_index = 0, .format = SG_VERTEXFORMAT_FLOAT3 };
     } else {
+        desc.shader = tri__program(in, key->program)->shader;
         int variant = key->program % TRI_VARIANT_COUNT;
         desc.layout.attrs[0] = (sg_vertex_attr_state){ .buffer_index = 0, .format = SG_VERTEXFORMAT_FLOAT3 };
         desc.layout.attrs[1] = (sg_vertex_attr_state){ .buffer_index = 1, .format = SG_VERTEXFORMAT_FLOAT3 };
@@ -768,7 +922,9 @@ static sg_pipeline tri__get_pipeline(TriRendererInternal* in, const TriPipelineK
         }
     }
     desc.index_type = (sg_index_type)key->indexType;
-    desc.face_winding = SG_FACEWINDING_CCW; /* three.js convention */
+    desc.primitive_type = key->primitive ? (sg_primitive_type)key->primitive : SG_PRIMITIVETYPE_TRIANGLES;
+    /* three.js convention is CCW; a flipped pass mirrors the image, which mirrors the winding */
+    desc.face_winding = key->flipY ? SG_FACEWINDING_CW : SG_FACEWINDING_CCW;
     desc.cull_mode = (sg_cull_mode)key->cull;
     desc.depth.compare = (sg_compare_func)key->depthCompare;
     desc.depth.write_enabled = key->depthWrite != 0;
@@ -807,6 +963,7 @@ static sg_pipeline tri__get_pipeline(TriRendererInternal* in, const TriPipelineK
 }
 
 static void tri__pass_key(const TriRendererInternal* in, TriPipelineKey* key) {
+    key->flipY = in->pass.flipY ? 1 : 0;
     key->colorFormat = (uint8_t)in->pass.colorFormat;
     key->depthFormat = (uint8_t)in->pass.depthFormat;
     key->sampleCount = (uint8_t)in->pass.sampleCount;
@@ -823,6 +980,7 @@ static int tri__kind_for(const TriMaterial* m) {
     case TRI_MESH_PHONG_MATERIAL: return TRI_KIND_PHONG;
     case TRI_MESH_STANDARD_MATERIAL: return TRI_KIND_STANDARD;
     case TRI_MESH_NORMAL_MATERIAL: return TRI_KIND_NORMAL;
+    case TRI_LINE_BASIC_MATERIAL:
     case TRI_MESH_BASIC_MATERIAL:
     default: return TRI_KIND_BASIC;
     }
@@ -1016,6 +1174,7 @@ static TriMaterialView tri__material_view(TriMaterial* m) {
         v.normalMap = n->normalMap; v.normalScale = n->normalScale;
         break;
     }
+    case TRI_LINE_BASIC_MATERIAL: v.color = ((TriLineBasicMaterial*)m)->color; break;
     default: break;
     }
     (void)tri__color_or;
@@ -1035,7 +1194,17 @@ static float tri__tone_mapping_id(TriToneMapping t) {
     }
 }
 
+static void tri__write_builtin(uint8_t* block, const TriShaderUniformInfo* u, const float* v, int floats) {
+    memcpy(block + u->offset, v, sizeof(float) * (size_t)floats);
+}
+
+static void tri__draw_shader_item(TriRenderer* r, const TriRenderItem* item, const TriDrawContext* ctx);
+
 static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriDrawContext* ctx) {
+    if (!ctx->depthOnly && item->material->materialType == TRI_SHADER_MATERIAL) {
+        tri__draw_shader_item(r, item, ctx);
+        return;
+    }
     TriRendererInternal* in = TRI_R(r);
     TriMesh* mesh = item->mesh;
     TriBufferGeometry* g = mesh->geometry;
@@ -1097,6 +1266,10 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
     key.depthWrite = m->depthWrite ? 1 : 0;
     key.colorWrite = m->colorWrite ? 1 : 0;
     key.colorItemSize = (uint8_t)(col ? col->itemSize : 4);
+    TriObjectType otype = mesh->objectType;
+    bool isLine = otype == TRI_LINE_SEGMENTS || otype == TRI_LINE || otype == TRI_CAMERA_HELPER;
+    key.primitive = (uint8_t)(otype == TRI_LINE ? SG_PRIMITIVETYPE_LINE_STRIP : (isLine ? SG_PRIMITIVETYPE_LINES : SG_PRIMITIVETYPE_TRIANGLES));
+    if (isLine) key.cull = SG_CULLMODE_NONE;
 
     int count = pos->count;
     if (g->index) {
@@ -1140,7 +1313,7 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
         if (map && map->_depthImage && map->depthTexture && map->depthTexture->_gpuView)
             bind.views[VIEW_shadowMap0 + s] = (sg_view){ map->depthTexture->_gpuView };
     }
-    bind.samplers[SMP_shadowSampler] = in->shadowSampler;
+    bind.samplers[SMP_shadowSampler] = r->shadowMap.type == TRI_BASIC_SHADOW_MAP ? in->shadowSamplerNearest : in->shadowSampler;
     bind.views[VIEW_boneTexture] = in->boneView;
     bind.samplers[SMP_boneSampler] = in->nearestSampler;
     sg_apply_bindings(&bind);
@@ -1155,7 +1328,8 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
     TriMatrix4 identity = tri_mat4_identity();
     tri__copy_mat4(vs.modelMatrix, &mesh->matrixWorld);
     tri__copy_mat4(vs.modelViewMatrix, &modelView);
-    tri__copy_mat4(vs.projectionMatrix, &camera->projectionMatrix);
+    TriMatrix4 projection = tri__pass_projection(in, &camera->projectionMatrix);
+    tri__copy_mat4(vs.projectionMatrix, &projection);
     tri__copy_mat4(vs.viewMatrix, &camera->matrixWorldInverse);
     tri__copy_mat4(vs.normalMatrix, &n4);
     tri__copy_mat4(vs.bindMatrix, &identity);
@@ -1193,7 +1367,129 @@ static void tri__draw_item(TriRenderer* r, const TriRenderItem* item, const TriD
 
     sg_draw(start, count, instances);
     in->info.calls++;
-    in->info.triangles += count / 3 * instances;
+    if (!isLine) in->info.triangles += count / 3 * instances;
+}
+
+static void tri__draw_shader_item(TriRenderer* r, const TriRenderItem* item, const TriDrawContext* ctx) {
+    TriRendererInternal* in = TRI_R(r);
+    TriMesh* mesh = item->mesh;
+    TriBufferGeometry* g = mesh->geometry;
+    TriShaderMaterial* m = (TriShaderMaterial*)item->material;
+    const TriShaderSource* src = m->shader;
+    const TriCamera* camera = ctx->camera;
+    if (!src) return;
+
+    TriBufferAttribute* pos = tri_buffer_geometry_get_attribute(g, "position");
+    if (!pos) {
+        TRI_LOG_WARN("mesh %u: geometry has no 'position' attribute", mesh->id);
+        return;
+    }
+    TriPipelineKey key;
+    memset(&key, 0, sizeof(key));
+    key.custom = src;
+
+    /* attributes by name; a missing one reads zeros */
+    sg_bindings bind = { 0 };
+    sg_buffer zero = tri__zero_buffer(in, (size_t)pos->count * 16);
+    for (int i = 0; i < src->attributeCount && i < 8; i++) {
+        const TriShaderAttributeInfo* a = &src->attributes[i];
+        if (!a->live) continue;
+        TriBufferAttribute* ga = tri_buffer_geometry_get_attribute(g, a->name);
+        if (ga && ga->arrayType != TRI_FLOAT32) {
+            TRI_LOG_WARN("shader '%s': attribute '%s' must be Float32", src->name, a->name);
+            ga = NULL;
+        }
+        int comps = ga ? ga->itemSize : a->components;
+        key.attrFormat[i] = (uint8_t)(comps == 1 ? SG_VERTEXFORMAT_FLOAT : comps == 2 ? SG_VERTEXFORMAT_FLOAT2
+                                      : comps == 3 ? SG_VERTEXFORMAT_FLOAT3 : SG_VERTEXFORMAT_FLOAT4);
+        bind.vertex_buffers[i] = ga ? tri__upload_attribute(ga, false) : zero;
+        if (ga && ga->meshPerAttribute > 0) key.instanceMask |= (uint8_t)(1u << i);
+    }
+
+    TriSide side = m->side;
+    key.cull = (uint8_t)(side == TRI_FRONT_SIDE ? SG_CULLMODE_BACK : (side == TRI_BACK_SIDE ? SG_CULLMODE_FRONT : SG_CULLMODE_NONE));
+    if (m->blending == TRI_ADDITIVE_BLENDING) key.blending = 2;
+    else if (m->blending == TRI_NORMAL_BLENDING && m->transparent) key.blending = 1;
+    key.depthCompare = (uint8_t)(m->depthTest ? SG_COMPAREFUNC_LESS_EQUAL : SG_COMPAREFUNC_ALWAYS);
+    key.depthWrite = m->depthWrite ? 1 : 0;
+    key.colorWrite = m->colorWrite ? 1 : 0;
+    TriObjectType otype = mesh->objectType;
+    bool isLine = otype == TRI_LINE_SEGMENTS || otype == TRI_LINE;
+    key.primitive = (uint8_t)(otype == TRI_LINE ? SG_PRIMITIVETYPE_LINE_STRIP : (isLine ? SG_PRIMITIVETYPE_LINES : SG_PRIMITIVETYPE_TRIANGLES));
+    if (isLine) key.cull = SG_CULLMODE_NONE;
+
+    int count = pos->count;
+    if (g->index) {
+        bind.index_buffer = tri__upload_attribute(g->index, true);
+        key.indexType = (uint8_t)(g->index->arrayType == TRI_UINT16 ? SG_INDEXTYPE_UINT16 : SG_INDEXTYPE_UINT32);
+        count = g->index->count;
+    } else {
+        key.indexType = SG_INDEXTYPE_NONE;
+    }
+    int start = g->drawRange.start;
+    if (g->drawRange.count >= 0 && start + g->drawRange.count < count) count = start + g->drawRange.count;
+    count -= start;
+    if (count <= 0) return;
+    tri__pass_key(in, &key);
+    key.flipY = 0; /* the vertex shader flips itself (tri_flip), see compile_shader_material.py */
+
+    for (int i = 0; i < src->textureCount && i < TRI_MAX_SHADER_TEXTURES; i++) {
+        const TriShaderTextureInfo* t = &src->textures[i];
+        if (!t->live) continue;
+        sg_view view;
+        sg_sampler smp;
+        if (!tri__texture_binding(in, m->textures[i], &view, &smp)) {
+            view = t->cube ? in->cubeView : in->whiteView;
+            smp = in->linearSampler;
+        }
+        bind.views[t->slot] = view;
+        bind.samplers[t->slot] = smp;
+    }
+
+    sg_apply_pipeline(tri__get_pipeline(in, &key));
+    sg_apply_bindings(&bind);
+
+    /* built-in uniforms */
+    TriMatrix4 modelView = tri_mat4_multiply(&camera->matrixWorldInverse, &mesh->matrixWorld);
+    for (int i = 0; i < src->uniformCount; i++) {
+        const TriShaderUniformInfo* u = &src->uniforms[i];
+        if (!u->builtin || !m->uniformData[u->stage]) continue;
+        uint8_t* block = m->uniformData[u->stage];
+        switch (u->builtin) {
+        case 1: tri__write_builtin(block, u, camera->projectionMatrix.elements, 16); break;
+        case 2: tri__write_builtin(block, u, modelView.elements, 16); break;
+        case 3: tri__write_builtin(block, u, mesh->matrixWorld.elements, 16); break;
+        case 4: tri__write_builtin(block, u, camera->matrixWorldInverse.elements, 16); break;
+        case 5: {
+            TriMatrix3 n3 = tri_mat3_get_normal_matrix(&modelView);
+            float n4[12] = { 0 };
+            for (int c = 0; c < 3; c++)
+                for (int row = 0; row < 3; row++) n4[c * 4 + row] = n3.elements[c * 3 + row];
+            tri__write_builtin(block, u, n4, 12);
+            break;
+        }
+        case 6: {
+            TriVector3 cp = tri_vec3_set_from_matrix_position(&camera->matrixWorld);
+            tri__write_builtin(block, u, &cp.x, 3);
+            break;
+        }
+        case 7: {
+            /* x: clip-space y scale; y, z: gl_FragCoord.y = y * fragCoord.y + z (bottom-left origin) */
+            float f[4] = { in->pass.flipY ? -1.0f : 1.0f, in->topLeftOrigin ? -1.0f : 1.0f,
+                           in->topLeftOrigin ? (float)in->pass.height : 0.0f, 0.0f };
+            tri__write_builtin(block, u, f, 4);
+            break;
+        }
+        default: break;
+        }
+    }
+    for (int s = 0; s < 2; s++) {
+        if (src->blockSize[s] && m->uniformData[s])
+            sg_apply_uniforms(s, &(sg_range){ m->uniformData[s], src->blockSize[s] });
+    }
+    sg_draw(start, count, 1);
+    in->info.calls++;
+    if (!isLine) in->info.triangles += count / 3;
 }
 
 /* Background: a textured scene.background (equirectangular). Colors are drawn by
@@ -1225,7 +1521,8 @@ static void tri__draw_background(TriRenderer* r, TriScene* scene, const TriCamer
     /* inverse of (projection * view rotation) */
     TriMatrix4 rot = camera->matrixWorldInverse;
     rot.elements[12] = rot.elements[13] = rot.elements[14] = 0;
-    TriMatrix4 vp = tri_mat4_multiply(&camera->projectionMatrix, &rot);
+    TriMatrix4 projection = tri__pass_projection(in, &camera->projectionMatrix);
+    TriMatrix4 vp = tri_mat4_multiply(&projection, &rot);
     bg_vs_params_t vs;
     TriMatrix4 inv = tri_mat4_invert(&vp);
     tri__copy_mat4(vs.inverseViewProjection, &inv);
@@ -1295,8 +1592,9 @@ static void tri__render_shadows(TriRenderer* r, TriObject3D* scene) {
         TriLightShadow* shadow = sl->shadow;
         int w = (int)shadow->mapSize.x, h = (int)shadow->mapSize.y;
         if (!shadow->map) {
+            /* color: 1 - depth (MeshDepthMaterial, BasicDepthPacking), for ShadowMapViewer;
+               depthTexture: sampled with a comparison sampler when lighting */
             TriRenderTargetOptions o = { 0 };
-            o.format = TRI_DEPTH_FORMAT;
             o.depthTexture = true;
             shadow->map = tri_render_target_new(w, h, &o);
         } else {
@@ -1326,7 +1624,8 @@ static void tri__render_shadows(TriRenderer* r, TriObject3D* scene) {
     for (int s = 0; s < in->shadowCount; s++) {
         TriLightShadow* shadow = in->shadowLights[s].shadow;
         tri__copy_mat4(in->lights.shadowMatrix[s], &shadow->matrix);
-        tri__set4(in->lights.shadowParams[s], shadow->bias, shadow->normalBias, shadow->radius, shadow->mapSize.x);
+        float radius = r->shadowMap.type == TRI_BASIC_SHADOW_MAP ? 0.0f : shadow->radius;
+        tri__set4(in->lights.shadowParams[s], shadow->bias, shadow->normalBias, radius, shadow->mapSize.x);
         tri__set4(in->lights.shadowParams2[s], shadow->intensity, 0, 0, 0);
     }
 }

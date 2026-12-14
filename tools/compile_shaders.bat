@@ -13,3 +13,7 @@ for %%f in (src\shaders\*.glsl) do (
     echo sokol-shdc %%f
     %SHDC% --input %%f --output %%f.h --slang glsl410:glsl300es:hlsl5:metal_macos --ifdef --no-log-cmdline || exit /b 1
 )
+rem ShaderMaterial shaders used by the library
+for %%f in (src\shaders\materials\*.glsl) do (
+    python tools\compile_shader_material.py %%f || exit /b 1
+)

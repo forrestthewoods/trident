@@ -166,6 +166,22 @@ geoNoGroups('torus', new THREE.TorusGeometry(2, 0.5, 6, 10, 5.0));
   const spot = new THREE.SpotLight(0xffffff, 2);
   put('spot_light_defaults', [spot.position.x, spot.position.y, spot.position.z, spot.shadow.mapSize.x, spot.shadow.camera.fov, spot.shadow.bias]);
 }
+{
+  const dl = new THREE.DirectionalLight(0xffffff, 3);
+  const oc = dl.shadow.camera;
+  oc.near = 1; oc.far = 10; oc.left = -15; oc.right = 15; oc.top = 15; oc.bottom = -15;
+  oc.updateProjectionMatrix();
+  const ho = new THREE.CameraHelper(oc);
+  put('camera_helper_ortho_position', Array.from(ho.geometry.attributes.position.array));
+  put('camera_helper_color', Array.from(ho.geometry.attributes.color.array));
+  const hp = new THREE.CameraHelper(new THREE.PerspectiveCamera(36, 1, 8, 30));
+  put('camera_helper_persp_position', Array.from(hp.geometry.attributes.position.array));
+  const timer = new THREE.Timer();
+  timer._startTime = 0;
+  const t = [];
+  for (const ts of [16.6667, 50, 1000]) { timer.update(ts); t.push(timer.getDelta(), timer.getElapsed()); }
+  put('timer', t);
+}
 
 // ---- compare ----
 const c = JSON.parse(readFileSync(process.argv[2], 'utf8'));

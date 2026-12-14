@@ -48,7 +48,8 @@ bool tri__is_light(const TriObject3D* o) {
 }
 
 bool tri__is_mesh(const TriObject3D* o) {
-    return o->objectType == TRI_MESH || o->objectType == TRI_INSTANCED_MESH || o->objectType == TRI_SKINNED_MESH;
+    return o->objectType == TRI_MESH || o->objectType == TRI_INSTANCED_MESH || o->objectType == TRI_SKINNED_MESH ||
+           o->objectType == TRI_LINE_SEGMENTS || o->objectType == TRI_LINE || o->objectType == TRI_CAMERA_HELPER;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -116,6 +117,98 @@ TriInstancedMesh* tri_instanced_mesh_new(TriBufferGeometry* geometry, void* mate
     for (int i = 0; i < count; i++) memcpy((float*)m->instanceMatrix->array + i * 16, identity.elements, sizeof(float) * 16);
     m->frustumCulled = false; /* trident does not cull yet; keep three.js semantics simple */
     return m;
+}
+
+TriLineSegments* tri_line_segments_new(TriBufferGeometry* geometry, void* material) {
+    TriLineSegments* m = (TriLineSegments*)tri__object_new(sizeof(TriLineSegments), TRI_LINE_SEGMENTS, "LineSegments");
+    m->geometry = geometry;
+    m->material = material ? tri__as_material(material, "tri_line_segments_new") : NULL;
+    return m;
+}
+
+TriLine* tri_line_new(TriBufferGeometry* geometry, void* material) {
+    TriLine* m = (TriLine*)tri__object_new(sizeof(TriLine), TRI_LINE, "Line");
+    m->geometry = geometry;
+    m->material = material ? tri__as_material(material, "tri_line_new") : NULL;
+    return m;
+}
+
+/* CameraHelper (three.js src/helpers/CameraHelper.js) */
+static const char* tri__camera_helper_lines[25][2] = {
+    { "n1", "n2" }, { "n2", "n4" }, { "n4", "n3" }, { "n3", "n1" },
+    { "f1", "f2" }, { "f2", "f4" }, { "f4", "f3" }, { "f3", "f1" },
+    { "n1", "f1" }, { "n2", "f2" }, { "n3", "f3" }, { "n4", "f4" },
+    { "p", "n1" }, { "p", "n2" }, { "p", "n3" }, { "p", "n4" },
+    { "u1", "u2" }, { "u2", "u3" }, { "u3", "u1" },
+    { "c", "t" }, { "p", "c" },
+    { "cn1", "cn2" }, { "cn3", "cn4" }, { "cf1", "cf2" }, { "cf3", "cf4" },
+};
+
+static void tri__camera_helper_set_point(TriCameraHelper* h, const char* id, float x, float y, float z) {
+    TriCamera* cam = h->camera;
+    TriVector3 p = tri_vec3_apply_matrix4(tri_vec3(x, y, z), &cam->projectionMatrixInverse);
+    TriBufferAttribute* pos = tri_buffer_geometry_get_attribute(h->geometry, "position");
+    for (int l = 0; l < 25; l++)
+        for (int k = 0; k < 2; k++)
+            if (strcmp(tri__camera_helper_lines[l][k], id) == 0) tri_buffer_attribute_set_xyz(pos, l * 2 + k, p.x, p.y, p.z);
+}
+
+void tri_camera_helper_update(TriCameraHelper* h) {
+    if (!h || h->objectType != TRI_CAMERA_HELPER) return;
+    const float w = 1, hh = 1, nearZ = -1, farZ = 1; /* WebGL coordinate system */
+    tri__camera_helper_set_point(h, "c", 0, 0, nearZ);
+    tri__camera_helper_set_point(h, "t", 0, 0, farZ);
+    tri__camera_helper_set_point(h, "n1", -w, -hh, nearZ);
+    tri__camera_helper_set_point(h, "n2", w, -hh, nearZ);
+    tri__camera_helper_set_point(h, "n3", -w, hh, nearZ);
+    tri__camera_helper_set_point(h, "n4", w, hh, nearZ);
+    tri__camera_helper_set_point(h, "f1", -w, -hh, farZ);
+    tri__camera_helper_set_point(h, "f2", w, -hh, farZ);
+    tri__camera_helper_set_point(h, "f3", -w, hh, farZ);
+    tri__camera_helper_set_point(h, "f4", w, hh, farZ);
+    tri__camera_helper_set_point(h, "u1", w * 0.7f, hh * 1.1f, nearZ);
+    tri__camera_helper_set_point(h, "u2", -w * 0.7f, hh * 1.1f, nearZ);
+    tri__camera_helper_set_point(h, "u3", 0, hh * 2, nearZ);
+    tri__camera_helper_set_point(h, "cf1", -w, 0, farZ);
+    tri__camera_helper_set_point(h, "cf2", w, 0, farZ);
+    tri__camera_helper_set_point(h, "cf3", 0, -hh, farZ);
+    tri__camera_helper_set_point(h, "cf4", 0, hh, farZ);
+    tri__camera_helper_set_point(h, "cn1", -w, 0, nearZ);
+    tri__camera_helper_set_point(h, "cn2", w, 0, nearZ);
+    tri__camera_helper_set_point(h, "cn3", 0, -hh, nearZ);
+    tri__camera_helper_set_point(h, "cn4", 0, hh, nearZ);
+    tri_buffer_geometry_get_attribute(h->geometry, "position")->needsUpdate = true;
+}
+
+TriCameraHelper* tri_camera_helper_new(void* camera) {
+    TriObject3D* c = tri__as_object3d(camera, "tri_camera_helper_new");
+    if (!c || !tri__is_camera(c)) {
+        TRI_LOG_ERROR("tri_camera_helper_new: argument is not a camera");
+        return NULL;
+    }
+    TriCameraHelper* h = (TriCameraHelper*)tri__object_new(sizeof(TriCameraHelper), TRI_CAMERA_HELPER, "CameraHelper");
+    TriBufferGeometry* g = tri_buffer_geometry_new();
+    tri_buffer_geometry_set_attribute(g, "position", tri_buffer_attribute_new(NULL, 50, 3));
+    tri_buffer_geometry_set_attribute(g, "color", tri_buffer_attribute_new(NULL, 50, 3));
+    TriLineBasicMaterial* m = tri_line_basic_material_new();
+    m->vertexColors = true;
+    m->toneMapped = false;
+    h->geometry = g;
+    h->material = (TriMaterial*)m;
+    h->camera = (TriCamera*)c;
+    tri_camera_update_projection_matrix(c);
+    h->matrix = c->matrixWorld;
+    h->matrixAutoUpdate = false;
+    tri_camera_helper_update(h);
+    /* setColors(frustum, cone, up, target, cross) */
+    TriColor frustum = tri_color_hex(0xffaa00), cone = tri_color_hex(0xff0000), up = tri_color_hex(0x00aaff);
+    TriColor target = tri_color_hex(0xffffff), cross = tri_color_hex(0x333333);
+    TriBufferAttribute* col = tri_buffer_geometry_get_attribute(g, "color");
+    for (int i = 0; i < 50; i++) {
+        TriColor cc = i < 24 ? frustum : (i < 32 ? cone : (i < 38 ? up : (i < 40 ? target : cross)));
+        tri_buffer_attribute_set_xyz(col, i, cc.r, cc.g, cc.b);
+    }
+    return h;
 }
 
 static bool tri__instance_index_ok(const TriInstancedMesh* m, int index, const char* func) {
@@ -296,6 +389,11 @@ void tri_object3d_free(void* object) {
         if (s->map) tri_render_target_dispose(s->map);
         tri__free(s);
     }
+    if (o->objectType == TRI_CAMERA_HELPER) {
+        TriCameraHelper* h = (TriCameraHelper*)o;
+        tri_buffer_geometry_dispose(h->geometry);
+        tri_material_dispose(h->material);
+    }
     if (o->objectType == TRI_INSTANCED_MESH) {
         TriInstancedMesh* m = (TriInstancedMesh*)o;
         tri_buffer_attribute_free(m->instanceMatrix);
@@ -411,6 +509,11 @@ static void tri__after_world_update(TriObject3D* o) {
 void tri_object3d_update_matrix_world(void* object, bool force) {
     TriObject3D* o = tri__as_object3d(object, "tri_object3d_update_matrix_world");
     if (!o) return;
+    if (o->objectType == TRI_CAMERA_HELPER) {
+        /* three.js: helper.matrix = camera.matrixWorld (the same object) */
+        o->matrix = ((TriCameraHelper*)o)->camera->matrixWorld;
+        o->matrixWorldNeedsUpdate = true;
+    }
     if (o->matrixAutoUpdate) tri_object3d_update_matrix(o);
     if (o->matrixWorldNeedsUpdate || force) {
         if (o->matrixWorldAutoUpdate) {
@@ -511,3 +614,24 @@ TriVector3 tri_object3d_get_world_direction(void* object) {
     /* cameras look down their local -Z axis */
     return tri__is_camera(o) ? tri_vec3_negate(d) : d;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Timer (three.js src/core/Timer.js)                                          */
+/* -------------------------------------------------------------------------- */
+
+TriTimer tri_timer(void) {
+    TriTimer t;
+    memset(&t, 0, sizeof(t));
+    t.timescale = 1;
+    return t;
+}
+
+void tri_timer_update(TriTimer* t, double timestamp) {
+    t->previousTime = t->currentTime;
+    t->currentTime = timestamp - t->startTime;
+    t->delta = (t->currentTime - t->previousTime) * t->timescale;
+    t->elapsed += t->delta;
+}
+
+float tri_timer_get_delta(const TriTimer* t) { return (float)(t->delta / 1000.0); }
+float tri_timer_get_elapsed(const TriTimer* t) { return (float)(t->elapsed / 1000.0); }

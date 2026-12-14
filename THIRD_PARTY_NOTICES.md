@@ -21,7 +21,8 @@ license below unless noted otherwise:
 https://github.com/mrdoob/three.js. trident mirrors the three.js API, and adapts parts of its
 implementation: the math library (src/tri_math.c), the geometry generators (src/tri_geometry.c),
 and lighting / color-space shader functions from ShaderChunk (src/shaders/tri_shaders.glsl), the
-DFG lookup table (src/tri_dfg_lut.h) and OrbitControls (src/tri_controls.c).
+DFG lookup table (src/tri_dfg_lut.h), OrbitControls (src/tri_controls.c), CameraHelper
+(src/tri_object3d.c) and ShadowMapViewer (src/tri_shadow_map_viewer.c, src/shaders/materials/).
 
 ```
 The MIT License

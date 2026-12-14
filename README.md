@@ -42,19 +42,19 @@ and it is [examples/cube/main.c](examples/cube/main.c), with the original JavaSc
 Working and tested against three.js:
 
 - **Math**: Vector2/3/4, Quaternion (incl. `random`, `setFromUnitVectors`), Euler (all 6 orders), Matrix4, Matrix3, Color with three.js color management, a seedable `Math.random` replacement (`tri_math_random`) and MathUtils `randFloat`/`randFloatSpread`/`randInt`.
-- **Scene graph**: Object3D, Group, Scene, Mesh, InstancedMesh (`setMatrixAt`, `setColorAt`), PerspectiveCamera, OrthographicCamera, AmbientLight, HemisphereLight, DirectionalLight, PointLight, SpotLight; add/remove, traverse, lookAt, applyMatrix4, rotateOnAxis, translateOnAxis, world position/direction.
+- **Scene graph**: Object3D, Group, Scene, Mesh, InstancedMesh (`setMatrixAt`, `setColorAt`), PerspectiveCamera, OrthographicCamera, AmbientLight, HemisphereLight, DirectionalLight, PointLight, SpotLight, LineSegments, Line, CameraHelper; add/remove, traverse, lookAt, applyMatrix4, rotateOnAxis, translateOnAxis, world position/direction.
 - **Geometry**: BufferAttribute, InstancedBufferAttribute, BufferGeometry (custom attributes, index, groups, drawRange, computeVertexNormals, applyMatrix4, translate/rotate/scale/center, clone), Box/Plane/Sphere/Torus/TorusKnot geometry, `BufferGeometryUtils.mergeGeometries`, BufferGeometryLoader (three.js JSON).
-- **Materials**: MeshBasic, MeshLambert, MeshPhong, MeshNormal, with side, transparent, opacity, blending, depthTest/Write, vertexColors, flatShading.
-- **Renderer**: `render(scene, camera)`, animation loop, clear color, scene background, opaque/transparent sorting, antialias, instanced drawing, one precompiled program per material type and vertex layout (no runtime shader compilation).
-- **Addons**: OrbitControls (mouse, wheel, touch, damping, autoRotate), Stats.
+- **Materials**: MeshBasic, MeshLambert, MeshPhong, MeshNormal, LineBasic, and ShaderMaterial (three.js GLSL compiled ahead of time, see below), with side, transparent, opacity, blending, depthTest/Write, vertexColors, flatShading.
+- **Renderer**: `render(scene, camera)`, animation loop, clear color, scene background, opaque/transparent sorting, antialias, instanced drawing, shadow maps (Basic and PCF) for directional and spot lights, `autoClear` / `clear` / `clearDepth` for overlays, one precompiled program per material type and vertex layout (no runtime shader compilation).
+- **Addons**: OrbitControls (mouse, wheel, touch, damping, autoRotate), Timer, ShadowMapViewer (without the name label), Stats.
 - **Input**: pointer, wheel and key events in CSS pixels via `tri_window_add_event_listener`.
 
 Written, and switched on as the demos that need them land (not yet covered by a pixel test):
 MeshStandardMaterial (r187 PBR with the DFG LUT), textures and TextureLoader / RGBELoader (stb_image),
-render targets, PCF shadow maps for directional and spot lights, fog, tone mapping.
+render targets, fog, tone mapping.
 
 Next: environment maps (PMREM), glTF, skinning and animation, post-processing, GPGPU, and the
-remaining milestone demos (shadowmap viewer, glTF helmet, skinning blending, bloom, GPGPU birds).
+remaining milestone demos (glTF helmet, skinning blending, bloom, GPGPU birds).
 
 ### Examples
 
@@ -63,6 +63,7 @@ remaining milestone demos (shadowmap viewer, glTF helmet, skinning blending, blo
 | [cube](examples/cube/main.c) | manual: creating a scene | |
 | [materials](examples/materials/main.c) | (trident test scene) | every material type and light |
 | [instancing_performance](examples/instancing_performance/main.c) | [webgl_instancing_performance](https://threejs.org/examples/#webgl_instancing_performance) | keys 1/2/3 switch method, +/- change the count (the original uses lil-gui) |
+| [shadowmap_viewer](examples/shadowmap_viewer/main.c) | [webgl_shadowmap_viewer](https://threejs.org/examples/#webgl_shadowmap_viewer) | light name labels are not drawn |
 
 Assets live in `assets/` at the same paths as in three.js's `examples/` folder, and each example
 lists the ones it needs in `examples/<name>/assets.txt` (embedded in web builds, copied next to
@@ -130,6 +131,17 @@ The generated headers are committed, so you only need it after editing a shader.
 | `new OrbitControls(camera, renderer.domElement)` | `tri_orbit_controls_new(camera)`; call `tri_orbit_controls_update(c, 0)` per frame |
 | `element.addEventListener('pointerdown', fn)` | `tri_window_add_event_listener(fn, user)` (one callback gets every input event) |
 
+| `new THREE.ShaderMaterial({ uniforms, vertexShader, fragmentShader })` | put the two shaders in a `.glsl` file, run `tools/compile_shader_material.py` on it, then `tri_shader_material_new(&tri_shader_<name>)` |
+| `material.uniforms.time.value = t` | `tri_shader_material_set_float(material, "time", t)` (also `_vec2/3/4`, `_color`, `_mat3/4`, `_texture`) |
+| `new THREE.Timer()`; `timer.update()` | `timer = tri_timer()`; `tri_timer_update(&timer, time)` with the animation loop's time |
+
+ShaderMaterial shaders stay in three.js's WebGL dialect: loose `uniform`s, `sampler2D`,
+`varying`, `texture2D`, `gl_FragColor`, and the built-ins three.js declares for you
+(`projectionMatrix`, `modelViewMatrix`, `modelMatrix`, `viewMatrix`, `normalMatrix`,
+`cameraPosition`, `position`, `normal`, `uv`). The tool rewrites them for sokol-shdc and compiles
+them for every backend, so nothing is compiled at runtime. The generated `.glsl.h` is committed.
+Example: `src/shaders/materials/shadow_map_viewer.glsl`.
+
 Rules of thumb:
 
 - Struct fields keep the three.js names (`matrixWorld`, `castShadow`, `renderOrder`), so field
@@ -146,7 +158,7 @@ Rules of thumb:
 
 ## Tests
 
-- `tests/run_tests.sh` runs about 90 math, scene-graph, geometry, loader and color checks through
+- `tests/run_tests.sh` runs about 95 math, scene-graph, geometry, loader and color checks through
   trident and through the real three.js (via npm), and compares every number (17,000+ values).
 - `tests/run_web_tests.sh` builds the WebAssembly examples, renders each one in headless Chromium
   with a fixed clock, renders the same scene written in three.js (`tests/web/three_<example>.html`),
@@ -160,6 +172,7 @@ Rules of thumb:
 include/trident.h        the whole public API
 src/                     implementation (math, scene graph, geometry, materials, renderer, app)
 src/shaders/             material shaders (.glsl) and their generated headers
+src/shaders/materials/   ShaderMaterial shaders used by the library (compile_shader_material.py)
 third_party/sokol/       vendored sokol headers
 third_party/stb/         vendored stb_image
 assets/                  example assets, at three.js's examples/ paths
@@ -167,7 +180,7 @@ examples/<name>/main.c   one folder per example; every build script builds them 
 examples/<name>/assets.txt  assets the example loads (optional)
 web/shell.html           page template for web builds
 tests/                   three.js cross-checks and browser pixel tests
-tools/                   shader compiler scripts
+tools/                   shader compiler scripts (compile_shaders.sh, compile_shader_material.py)
 ```
 
 ## License

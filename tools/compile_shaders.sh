@@ -28,3 +28,8 @@ for f in src/shaders/*.glsl; do
     echo "sokol-shdc $f"
     "$SHDC" --input "$f" --output "$f.h" --slang "$SLANG" --ifdef --no-log-cmdline
 done
+
+# ShaderMaterial shaders used by the library
+for f in src/shaders/materials/*.glsl; do
+    python3 tools/compile_shader_material.py "$f"
+done

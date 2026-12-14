@@ -400,6 +400,7 @@ typedef enum TriMaterialType {
     TRI_MESH_NORMAL_MATERIAL,
     TRI_MESH_STANDARD_MATERIAL,
     TRI_SHADER_MATERIAL,
+    TRI_LINE_BASIC_MATERIAL,
 } TriMaterialType;
 
 typedef enum TriBlending {
@@ -480,6 +481,12 @@ typedef struct TriMeshNormalMaterial {
     TriVector2  normalScale;
 } TriMeshNormalMaterial;
 
+typedef struct TriLineBasicMaterial {
+    TRI_MATERIAL_FIELDS;
+    TriColor color;      /* default white */
+    float    linewidth;  /* always 1, like WebGL */
+} TriLineBasicMaterial;
+
 typedef struct TriMeshStandardMaterial {
     TRI_MATERIAL_FIELDS;
     TriColor    color;            /* default white */
@@ -499,11 +506,83 @@ typedef struct TriMeshStandardMaterial {
     float       envMapIntensity;  /* default 1 */
 } TriMeshStandardMaterial;
 
+/* ShaderMaterial. three.js takes GLSL strings at runtime; trident compiles them ahead of time
+   for every backend: put the vertexShader and fragmentShader in a .glsl file and run
+   tools/compile_shader_material.py on it (see the tool for the file layout). That writes a
+   header with a `tri_shader_<name>` TriShaderSource per program. The shaders can stay in
+   three.js's WebGL dialect: loose uniforms, sampler2D, varying, gl_FragColor, and the
+   built-ins projectionMatrix, modelViewMatrix, modelMatrix, viewMatrix, normalMatrix,
+   cameraPosition, position, normal and uv.
+
+   material.uniforms.time.value = t   ->   tri_shader_material_set_float(material, "time", t)  */
+typedef enum TriShaderUniformType {
+    TRI_UNIFORM_FLOAT = 1, TRI_UNIFORM_VEC2, TRI_UNIFORM_VEC3, TRI_UNIFORM_VEC4,
+    TRI_UNIFORM_MAT3, TRI_UNIFORM_MAT4, TRI_UNIFORM_INT, TRI_UNIFORM_BOOL,
+} TriShaderUniformType;
+
+/* Generated data, read by the renderer. */
+typedef struct TriShaderAttributeInfo { const char* name; uint8_t components; uint8_t live; } TriShaderAttributeInfo;
+typedef struct TriShaderUniformInfo {
+    const char* name;
+    uint8_t     type;      /* TriShaderUniformType */
+    uint8_t     stage;     /* 0 vertex, 1 fragment */
+    uint16_t    offset;    /* std140 byte offset in the stage's uniform block */
+    uint16_t    count;     /* array length */
+    uint8_t     builtin;   /* set by the renderer: 1 projectionMatrix ... 7 internal */
+    uint8_t     live;      /* the compiled shader reads the block */
+} TriShaderUniformInfo;
+typedef struct TriShaderTextureInfo {
+    const char* name;
+    uint8_t     stage, slot, cube;
+    const char* glslName;  /* combined sampler name in the GL backends */
+    uint8_t     live;
+} TriShaderTextureInfo;
+typedef struct TriShaderSource {
+    const char* name;
+    const char* vertex[4];    /* glsl410, glsl300es, hlsl5, metal_macos */
+    const char* fragment[4];
+    int                           attributeCount;
+    const TriShaderAttributeInfo* attributes;  /* index = vertex attribute slot */
+    uint16_t                      blockSize[2]; /* 0 = stage has no live uniform block */
+    const char*                   blockGlslName[2];
+    int                           uniformCount;
+    const TriShaderUniformInfo*   uniforms;
+    int                           textureCount;
+    const TriShaderTextureInfo*   textures;
+} TriShaderSource;
+
+#define TRI_MAX_SHADER_TEXTURES 8
+
+typedef struct TriShaderMaterial {
+    TRI_MATERIAL_FIELDS;
+    const TriShaderSource* shader;
+    uint8_t*    uniformData[2];  /* std140 blocks, vertex and fragment */
+    TriTexture* textures[TRI_MAX_SHADER_TEXTURES];
+} TriShaderMaterial;
+
+/* three.js ShaderMaterial defaults: fog, lights false; toneMapped true. */
+TriShaderMaterial* tri_shader_material_new(const TriShaderSource* shader);
+/* Setters match by uniform name and return false (with a warning) if the shader has no such
+   uniform. Uniforms that the compiler removed as unused are accepted silently. */
+bool tri_shader_material_set_float(TriShaderMaterial* m, const char* name, float v);
+bool tri_shader_material_set_int(TriShaderMaterial* m, const char* name, int v);
+bool tri_shader_material_set_bool(TriShaderMaterial* m, const char* name, bool v);
+bool tri_shader_material_set_vec2(TriShaderMaterial* m, const char* name, TriVector2 v);
+bool tri_shader_material_set_vec3(TriShaderMaterial* m, const char* name, TriVector3 v);
+bool tri_shader_material_set_vec4(TriShaderMaterial* m, const char* name, TriVector4 v);
+bool tri_shader_material_set_color(TriShaderMaterial* m, const char* name, TriColor v); /* vec3 */
+bool tri_shader_material_set_mat3(TriShaderMaterial* m, const char* name, const TriMatrix3* v);
+bool tri_shader_material_set_mat4(TriShaderMaterial* m, const char* name, const TriMatrix4* v);
+/* vec4 / mat4 arrays: `count` elements of 4 / 16 floats starting at element `first` */
+bool tri_shader_material_set_array(TriShaderMaterial* m, const char* name, int first, int count, const float* values);
+bool tri_shader_material_set_texture(TriShaderMaterial* m, const char* name, TriTexture* texture);
+
 TriMeshBasicMaterial*   tri_mesh_basic_material_new(void);
 TriMeshLambertMaterial* tri_mesh_lambert_material_new(void);
 TriMeshPhongMaterial*   tri_mesh_phong_material_new(void);
 TriMeshNormalMaterial*  tri_mesh_normal_material_new(void);
 TriMeshStandardMaterial* tri_mesh_standard_material_new(void);
+TriLineBasicMaterial*   tri_line_basic_material_new(void);
 /* Works on any material (three.js: material.dispose()). */
 void                    tri_material_dispose(void* material);
 
@@ -526,6 +605,9 @@ typedef enum TriObjectType {
     TRI_INSTANCED_MESH,
     TRI_SKINNED_MESH,
     TRI_BONE,
+    TRI_LINE_SEGMENTS,
+    TRI_LINE,
+    TRI_CAMERA_HELPER,
 } TriObjectType;
 
 typedef enum TriFogType { TRI_FOG_NONE = 0, TRI_FOG_LINEAR = 1, TRI_FOG_EXP2 = 2 } TriFogType;
@@ -598,6 +680,10 @@ typedef struct TriScene {
 
 typedef struct TriMesh { TRI_MESH_FIELDS; } TriMesh;
 
+/* Line (strip) and LineSegments (pairs) share the Mesh layout. */
+typedef struct TriLineSegments { TRI_MESH_FIELDS; } TriLineSegments;
+typedef struct TriLine { TRI_MESH_FIELDS; } TriLine;
+
 typedef struct TriInstancedMesh {
     TRI_MESH_FIELDS;
     int                 count;          /* instances drawn; <= the count it was created with */
@@ -667,6 +753,14 @@ typedef struct TriHemisphereLight {
     TriColor groundColor;
 } TriHemisphereLight;
 
+/* CameraHelper: a LineSegments that draws a camera's frustum. Like three.js it follows the
+   camera's matrixWorld, and update() re-reads its projection. The helper owns its geometry
+   and material. */
+typedef struct TriCameraHelper {
+    TRI_MESH_FIELDS;
+    TriCamera* camera;
+} TriCameraHelper;
+
 /* light.shadow (DirectionalLight and SpotLight). Set light->castShadow = true and
    renderer->shadowMap.enabled = true, like three.js. */
 typedef struct TriLightShadow {
@@ -697,6 +791,10 @@ TriPointLight*         tri_point_light_new(uint32_t hexColor, float intensity, f
 TriSpotLight*          tri_spot_light_new(uint32_t hexColor, float intensity, float distance, float angle, float penumbra, float decay);
 TriHemisphereLight*    tri_hemisphere_light_new(uint32_t skyColor, uint32_t groundColor, float intensity);
 TriInstancedMesh*      tri_instanced_mesh_new(TriBufferGeometry* geometry, void* material, int count);
+TriLineSegments*       tri_line_segments_new(TriBufferGeometry* geometry, void* material);
+TriLine*               tri_line_new(TriBufferGeometry* geometry, void* material);
+TriCameraHelper*       tri_camera_helper_new(void* camera);
+void                   tri_camera_helper_update(TriCameraHelper* helper);
 void                   tri_instanced_mesh_set_matrix_at(TriInstancedMesh* mesh, int index, const TriMatrix4* matrix);
 TriMatrix4             tri_instanced_mesh_get_matrix_at(const TriInstancedMesh* mesh, int index);
 void                   tri_instanced_mesh_set_color_at(TriInstancedMesh* mesh, int index, TriColor color);
@@ -790,6 +888,8 @@ void  tri_renderer_render(TriRenderer* renderer, void* scene, void* camera);
 void  tri_renderer_set_render_target(TriRenderer* renderer, TriRenderTarget* target);
 TriRenderTarget* tri_renderer_get_render_target(TriRenderer* renderer);
 void  tri_renderer_clear(TriRenderer* renderer);
+void  tri_renderer_clear_depth(TriRenderer* renderer);
+void  tri_renderer_clear_color(TriRenderer* renderer);
 void  tri_renderer_set_viewport(TriRenderer* renderer, int x, int y, int width, int height);
 void  tri_renderer_set_scissor(TriRenderer* renderer, int x, int y, int width, int height);
 void  tri_renderer_set_scissor_test(TriRenderer* renderer, bool enabled);
@@ -845,7 +945,7 @@ typedef void (*TriInputCallback)(const TriEvent* event, void* user);
 void tri_window_add_event_listener(TriInputCallback callback, void* user);
 
 /* ========================================================================== */
-/*  Addons: OrbitControls, Stats                                               */
+/*  Addons: OrbitControls, Timer, ShadowMapViewer, Stats                                              */
 /* ========================================================================== */
 
 typedef struct TriOrbitControls {
@@ -870,6 +970,35 @@ TriOrbitControls* tri_orbit_controls_new(void* camera);
 /* controls.update(deltaSeconds). Pass 0 for three.js's default frame-based auto-rotate. */
 bool tri_orbit_controls_update(TriOrbitControls* controls, float delta);
 void tri_orbit_controls_dispose(TriOrbitControls* controls);
+
+/* THREE.Timer: call update(time) once per frame with the animation loop's time (ms). */
+typedef struct TriTimer {
+    double previousTime, currentTime, startTime; /* ms */
+    double delta, elapsed;                       /* ms */
+    double timescale;
+    bool   started;
+} TriTimer;
+TriTimer tri_timer(void);
+void     tri_timer_update(TriTimer* timer, double timestampMs);
+float    tri_timer_get_delta(const TriTimer* timer);   /* seconds */
+float    tri_timer_get_elapsed(const TriTimer* timer); /* seconds */
+
+/* ShadowMapViewer (examples/jsm/utils/ShadowMapViewer.js): draws a light's shadow map as a
+   HUD quad. position/size are in CSS pixels from the top-left corner. Call update() after
+   changing them directly; the set functions update for you. The light name label is not drawn. */
+typedef struct TriShadowMapViewer {
+    bool enabled;                          /* default true */
+    struct { float width, height; } size;  /* default 256 x 256 */
+    struct { float x, y; } position;       /* default 10, 10 */
+    struct TriShadowMapViewerState* _state;
+} TriShadowMapViewer;
+TriShadowMapViewer* tri_shadow_map_viewer_new(void* light);
+void tri_shadow_map_viewer_set_size(TriShadowMapViewer* viewer, float width, float height);
+void tri_shadow_map_viewer_set_position(TriShadowMapViewer* viewer, float x, float y);
+void tri_shadow_map_viewer_update(TriShadowMapViewer* viewer);
+void tri_shadow_map_viewer_update_for_window_resize(TriShadowMapViewer* viewer);
+void tri_shadow_map_viewer_render(TriShadowMapViewer* viewer, TriRenderer* renderer);
+void tri_shadow_map_viewer_dispose(TriShadowMapViewer* viewer);
 
 /* Stats (stats.js): shows FPS in the page (web) or the window title (desktop). */
 typedef struct TriStats TriStats;
