@@ -85,11 +85,12 @@ static char* tri__gltf_dirname(const char* path);
 
 static TriTexture* tri__gltf_texture(TriGLTFBuilder* b, const cgltf_texture_view* view, TriColorSpace colorSpace) {
     const cgltf_texture* tex = view->texture;
-    if (!tex || !tex->image) return NULL;
+    /* EXT_texture_webp: three.js's GLTFLoader prefers the WebP source when the browser supports it */
+    if (!tex || (!tex->image && !tex->webp_image)) return NULL;
     size_t index = (size_t)(tex - b->data->textures);
     int slot = (int)index * 2 + (colorSpace == TRI_SRGB_COLOR_SPACE ? 1 : 0);
     if (b->textureCache[slot]) return b->textureCache[slot];
-    const cgltf_image* img = tex->image;
+    const cgltf_image* img = tex->webp_image ? tex->webp_image : tex->image;
     TriTexture* t = NULL;
     if (img->buffer_view) {
         const uint8_t* bytes = cgltf_buffer_view_data(img->buffer_view);

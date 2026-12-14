@@ -29,7 +29,7 @@ for src in src/*.c; do
     obj="$OUT/obj/$(basename "${src%.c}").o"
     case "$(basename "$src")" in tri_sokol.c|tri_vendor_*.c) vendored=1 ;; *) vendored=0 ;; esac
     if [ "$vendored" = 1 ]; then
-        emcc -std=c11 $OPT -Isrc -Ithird_party/sokol -c "$src" -o "$obj"
+        emcc -std=c11 $OPT -Isrc -Ithird_party/sokol -Ithird_party/libwebp -c "$src" -o "$obj"
     else
         emcc $CFLAGS -c "$src" -o "$obj"
     fi

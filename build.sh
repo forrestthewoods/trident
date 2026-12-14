@@ -37,7 +37,7 @@ for src in src/*.c; do
     case "$(basename "$src")" in tri_sokol.c|tri_vendor_*.c) vendored=1 ;; *) vendored=0 ;; esac
     if [ "$vendored" = 1 ]; then
         # vendored third-party code: compile without our warning flags
-        $CC -std=c11 $OPT -Isrc -Ithird_party/sokol $SOKOL_FLAGS -c "$src" -o "$obj"
+        $CC -std=c11 $OPT -Isrc -Ithird_party/sokol -Ithird_party/libwebp $SOKOL_FLAGS -c "$src" -o "$obj"
     else
         $CC $CFLAGS -c "$src" -o "$obj"
     fi

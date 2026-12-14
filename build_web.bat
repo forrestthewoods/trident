@@ -14,7 +14,7 @@ if /i "%1"=="debug" set OPT=-O0 -g
 
 set OUT=build\web
 if not exist %OUT%\obj mkdir %OUT%\obj
-set CFLAGS=-std=c11 -Wall -Wextra %OPT% -Iinclude -Isrc -Ithird_party/sokol
+set CFLAGS=-std=c11 -Wall -Wextra %OPT% -Iinclude -Isrc -Ithird_party/sokol -Ithird_party/libwebp
 set LDFLAGS=-sUSE_WEBGL2=1 -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sALLOW_MEMORY_GROWTH=1 --shell-file web/shell.html
 
 echo building trident (wasm)

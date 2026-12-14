@@ -53,7 +53,7 @@ Working and tested against three.js:
 - **First-person and collision**: PointerLockControls, pointer lock and `KeyboardEvent.code` input, `performance.now()`, Capsule, Sphere, Octree (capsule / sphere / box / ray queries) and OctreeHelper, all from three.js's addons.
 - **GPGPU**: GPUComputationRenderer (float ping-pong render targets, variables with dependencies, vertex-shader texture reads). Compute programs use `#include <gpucomputation_vertex>`; work that three.js does on the GPU during init runs at the start of the first frame.
 - **Skinning**: Bone, Skeleton (bone texture), SkinnedMesh (GPU skinning, shadows), SkeletonHelper.
-- **Loaders**: GLTFLoader (cgltf: meshes, PBR materials, textures and samplers, node hierarchy, skins, animations), UltraHDRLoader (gain-map JPEG HDR), Box3.
+- **Loaders**: GLTFLoader (cgltf: meshes, PBR materials, textures and samplers, node hierarchy, skins, animations), UltraHDRLoader (gain-map JPEG HDR), Box3. TextureLoader decodes PNG, JPEG and WebP (lossy, lossless, alpha; vendored libwebp decoder), and GLTFLoader reads EXT_texture_webp.
 - **Addons**: OrbitControls (mouse, wheel, touch, damping, autoRotate), Timer, ShadowMapViewer (without the name label), Stats.
 - **Input**: pointer, wheel and key events in CSS pixels via `tri_window_add_event_listener`.
 
@@ -201,6 +201,8 @@ src/shaders/             material shaders (.glsl) and their generated headers
 src/shaders/materials/   ShaderMaterial shaders used by the library (compile_shader_material.py)
 third_party/sokol/       vendored sokol headers
 third_party/stb/         vendored stb_image
+third_party/libwebp/     vendored libwebp decoder (compiled by src/tri_vendor_webp_*.c)
+third_party/cgltf/       vendored cgltf
 assets/                  example assets, at three.js's examples/ paths
 examples/<name>/main.c   one folder per example; every build script builds them all
 examples/<name>/assets.txt  assets the example loads (optional)

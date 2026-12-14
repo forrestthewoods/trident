@@ -4,6 +4,7 @@
 
 #define STBI_NO_STDIO
 #include "../third_party/stb/stb_image.h"
+#include "../third_party/libwebp/src/webp/decode.h"
 
 /* -------------------------------------------------------------------------- */
 /* Half floats                                                                 */
@@ -114,6 +115,23 @@ TriTexture* tri_data_texture_new(const void* data, int width, int height, TriPix
 TriTexture* tri_texture_loader_load_memory(const void* bytes, size_t size) {
     if (!bytes || size == 0 || size > 0x7fffffff) return NULL;
     int w = 0, h = 0, n = 0;
+    const uint8_t* b = (const uint8_t*)bytes;
+    if (size >= 12 && memcmp(b, "RIFF", 4) == 0 && memcmp(b + 8, "WEBP", 4) == 0) {
+        /* WebP (lossy, lossless, alpha) through libwebp's decoder; animations decode the first frame */
+        uint8_t* rgba = WebPDecodeRGBA(b, size, &w, &h);
+        if (!rgba) {
+            TRI_LOG_ERROR("TextureLoader: could not decode WebP image");
+            return NULL;
+        }
+        TriTexture* t = tri__texture_new();
+        size_t total = (size_t)w * (size_t)h * 4;
+        t->image.data = tri__alloc(total);
+        memcpy(t->image.data, rgba, total);
+        WebPFree(rgba);
+        t->image.width = w;
+        t->image.height = h;
+        return t;
+    }
     stbi_uc* pixels = stbi_load_from_memory((const stbi_uc*)bytes, (int)size, &w, &h, &n, 4);
     if (!pixels) {
         TRI_LOG_ERROR("TextureLoader: could not decode image (%s)", stbi_failure_reason());

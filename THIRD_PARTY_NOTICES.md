@@ -33,6 +33,13 @@ ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 https://github.com/jkuhlmann/cgltf v1.15, by Johannes Kuhlmann. MIT license; the text is at the end of
 [third_party/cgltf/cgltf.h](third_party/cgltf/cgltf.h).
 
+## libwebp (vendored in third_party/libwebp)
+
+https://github.com/webmproject/libwebp v1.5.0, decoder sources only (src/dec, src/dsp, src/utils,
+src/webp, plus two encoder headers the decoder includes), unmodified. BSD-3-Clause license with an
+additional patent grant: [third_party/libwebp/COPYING](third_party/libwebp/COPYING) and
+[third_party/libwebp/PATENTS](third_party/libwebp/PATENTS). Compiled by src/tri_vendor_webp_*.c.
+
 ## Example assets (assets/)
 
 Copied from three.js's `examples/` folder (r187), at the same paths, and covered by the three.js
@@ -42,6 +49,7 @@ license below unless noted otherwise:
 - `textures/equirectangular/royal_esplanade_2k.hdr.jpg`: Royal Esplanade HDRI from Poly Haven (CC0), as the UltraHDR JPEG in three.js.
 - `models/gltf/PrimaryIonDrive.glb`: the ion drive model from three.js's examples (r187).
 - `models/gltf/Soldier.glb`: the soldier character from three.js's examples (r187).
+- `models/gltf/collision-world.glb`: the games_fps level from three.js's examples (r187).
 - `models/gltf/DamagedHelmet/`: "Battle Damaged Sci-fi Helmet - PBR" by theblueturtle_, from the
   Khronos glTF-Sample-Assets repository. Its LICENSE lists CC-BY 4.0 and CC-BY-NC 4.0
   (https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/DamagedHelmet). Fine for

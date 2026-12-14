@@ -14,7 +14,7 @@ if /i "%1"=="debug" set OPT=/Od /Zi
 
 set OUT=build\native
 if not exist %OUT%\obj mkdir %OUT%\obj
-set CFLAGS=/nologo /std:c11 /W3 %OPT% /Iinclude /Isrc /Ithird_party\sokol /D_CRT_SECURE_NO_WARNINGS
+set CFLAGS=/nologo /std:c11 /W3 %OPT% /Iinclude /Isrc /Ithird_party\sokol /Ithird_party\libwebp /D_CRT_SECURE_NO_WARNINGS
 set LIBS=kernel32.lib user32.lib gdi32.lib shell32.lib d3d11.lib dxgi.lib
 
 echo building trident
