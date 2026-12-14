@@ -1,0 +1,146 @@
+// crosscheck.mjs -- runs the same operations as crosscheck.c with the real three.js
+// and compares every number against the JSON printed by the C program.
+//
+//   node tests/crosscheck.mjs path/to/crosscheck-output.json
+import * as THREE from 'three';
+import { readFileSync } from 'node:fs';
+
+const out = {};
+const put = (name, arr) => { out[name] = Array.from(arr, Number); };
+const v3 = (v) => [v.x, v.y, v.z];
+const q4 = (q) => [q.x, q.y, q.z, q.w];
+const eu = (e) => [e.x, e.y, e.z];
+const geo = (name, g) => {
+  for (const a of ['position', 'normal', 'uv']) put(`${name}.${a}`, g.attributes[a].array);
+  put(`${name}.index`, g.index.array);
+  put(`${name}.groups`, g.groups.flatMap((gr) => [gr.start, gr.count, gr.materialIndex]));
+};
+
+const orders = ['XYZ', 'YXZ', 'ZXY', 'ZYX', 'YZX', 'XZY'];
+for (const o of orders) {
+  put(`quat_from_euler_${o}`, q4(new THREE.Quaternion().setFromEuler(new THREE.Euler(0.3, -1.2, 2.1, o))));
+  const q2 = new THREE.Quaternion(0.1, 0.7, -0.3, 0.5).normalize();
+  put(`euler_from_quat_${o}`, eu(new THREE.Euler().setFromQuaternion(q2, o)));
+}
+
+const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 2, 3).normalize(), 0.8);
+const m = new THREE.Matrix4().compose(new THREE.Vector3(1, -2, 3), q, new THREE.Vector3(2, 0.5, 1.5));
+put('mat4_compose', m.elements);
+put('mat4_invert', m.clone().invert().elements);
+put('mat4_determinant', [m.determinant()]);
+{
+  const p = new THREE.Vector3(), r = new THREE.Quaternion(), s = new THREE.Vector3();
+  m.decompose(p, r, s);
+  put('mat4_decompose_position', v3(p));
+  put('mat4_decompose_quaternion', q4(r));
+  put('mat4_decompose_scale', v3(s));
+}
+put('mat4_multiply', new THREE.Matrix4().multiplyMatrices(new THREE.Matrix4().makeRotationX(0.4), new THREE.Matrix4().makeRotationY(-0.9)).elements);
+put('mat4_look_at', new THREE.Matrix4().lookAt(new THREE.Vector3(1, 2, 3), new THREE.Vector3(-1, 0.5, 0), new THREE.Vector3(0, 1, 0)).elements);
+const axis = new THREE.Matrix4().makeRotationAxis(new THREE.Vector3(-1, 1, 0.5).normalize(), 1.1);
+put('mat4_rotation_axis', axis.elements);
+put('vec3_apply_matrix4', v3(new THREE.Vector3(0.5, -1, 2).applyMatrix4(m)));
+put('vec3_apply_quaternion', v3(new THREE.Vector3(0.5, -1, 2).applyQuaternion(q)));
+put('mat3_normal_matrix', new THREE.Matrix3().getNormalMatrix(m).elements);
+const qa = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.1, 0.2, 0.3));
+const qb = new THREE.Quaternion().setFromEuler(new THREE.Euler(-1, 2, 0.5));
+put('quat_slerp', q4(qa.clone().slerp(qb, 0.35)));
+put('quat_multiply', q4(qa.clone().multiply(qb)));
+put('quat_from_rotation_matrix', q4(new THREE.Quaternion().setFromRotationMatrix(axis)));
+
+const pc = new THREE.PerspectiveCamera(75, 1.6, 0.1, 1000);
+put('perspective_projection', pc.projectionMatrix.elements);
+pc.zoom = 2; pc.fov = 40; pc.updateProjectionMatrix();
+put('perspective_projection_zoom', pc.projectionMatrix.elements);
+put('orthographic_projection', new THREE.OrthographicCamera(-4, 4, 3, -3, 0.5, 50).projectionMatrix.elements);
+
+const scene = new THREE.Scene();
+const parent = new THREE.Group();
+parent.position.set(1, 2, 3);
+parent.rotation.set(0.2, 0.4, -0.6);
+parent.scale.set(1, 2, 0.5);
+scene.add(parent);
+const child = new THREE.Object3D();
+child.position.set(-1, 0.5, 2);
+child.rotation.set(1.0, -0.3, 0.25, 'YXZ');
+parent.add(child);
+scene.updateMatrixWorld();
+put('child_matrix_world', child.matrixWorld.elements);
+put('child_world_position', v3(child.getWorldPosition(new THREE.Vector3())));
+put('child_world_direction', v3(child.getWorldDirection(new THREE.Vector3())));
+
+const qobj = new THREE.Object3D();
+qobj.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.7);
+qobj.updateMatrix();
+put('quaternion_set_matrix', qobj.matrix.elements);
+put('quaternion_set_rotation', eu(qobj.rotation));
+
+const cam = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+cam.position.set(3, 4, 5);
+cam.lookAt(0, 1, 0);
+put('camera_look_at_quaternion', q4(cam.quaternion));
+cam.updateMatrixWorld();
+put('camera_matrix_world_inverse', cam.matrixWorldInverse.elements);
+put('camera_world_direction', v3(cam.getWorldDirection(new THREE.Vector3())));
+const looker = new THREE.Object3D();
+looker.position.set(0.5, 0, 1);
+parent.add(looker);
+looker.lookAt(2, -1, 4);
+put('object_look_at_in_parent', q4(looker.quaternion));
+
+const rot = new THREE.Object3D();
+rot.rotateX(0.5);
+rot.rotateY(-0.25);
+rot.translateOnAxis(new THREE.Vector3(0, 0, 1), 2);
+put('rotate_xy_quaternion', q4(rot.quaternion));
+put('rotate_xy_rotation', eu(rot.rotation));
+put('translate_on_axis', v3(rot.position));
+
+put('directional_light_default_position', v3(new THREE.DirectionalLight(0xffffff, 1).position));
+
+geo('box', new THREE.BoxGeometry(1, 2, 3, 2, 3, 4));
+geo('sphere', new THREE.SphereGeometry(1.5, 8, 6));
+geo('sphere_partial', new THREE.SphereGeometry(1, 5, 4, 0.3, 4.0, 0.5, 1.5));
+geo('plane', new THREE.PlaneGeometry(2, 3, 2, 3));
+
+{
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1]), 3));
+  g.setIndex([0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 4, 2]);
+  g.computeVertexNormals();
+  put('compute_vertex_normals', g.attributes.normal.array);
+}
+
+const col = (c) => [c.r, c.g, c.b];
+put('color_hex', col(new THREE.Color(0x3a7fd5)));
+put('color_hex_dark', col(new THREE.Color(0x020304)));
+put('color_hsl', col(new THREE.Color().setHSL(0.61, 0.7, 0.45)));
+put('color_get_hex', [new THREE.Color(0x3a7fd5).getHex()]);
+
+// ---- compare ----
+const c = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+const TOL = 2e-4; // float32 (C) vs float64 (JS)
+let failures = 0, checks = 0, values = 0;
+for (const [name, expected] of Object.entries(out)) {
+  checks++;
+  const actual = c[name];
+  if (!actual) { console.log(`MISSING ${name}`); failures++; continue; }
+  if (actual.length !== expected.length) {
+    console.log(`FAIL ${name}: length ${actual.length} != three.js ${expected.length}`);
+    failures++;
+    continue;
+  }
+  let worst = 0, at = -1;
+  for (let i = 0; i < expected.length; i++) {
+    const d = Math.abs(actual[i] - expected[i]) / Math.max(1, Math.abs(expected[i]));
+    if (d > worst) { worst = d; at = i; }
+  }
+  values += expected.length;
+  if (worst > TOL) {
+    console.log(`FAIL ${name}: [${at}] trident ${actual[at]} vs three.js ${expected[at]}`);
+    failures++;
+  }
+}
+for (const name of Object.keys(c)) if (!(name in out)) console.log(`note: ${name} has no three.js counterpart`);
+console.log(`${checks - failures}/${checks} checks match three.js r${THREE.REVISION} (${values} numbers compared)`);
+process.exit(failures ? 1 : 0);

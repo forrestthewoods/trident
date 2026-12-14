@@ -1,0 +1,395 @@
+/* tri_geometry.c -- BufferAttribute, BufferGeometry and built-in geometries.
+   The generators are adapted from three.js's BoxGeometry, PlaneGeometry and
+   SphereGeometry (MIT License, see THIRD_PARTY_NOTICES.md).
+   Vertex layouts, ordering and groups match three.js so UVs and normals line up
+   with ported demos. */
+#include "tri_internal.h"
+
+/* -------------------------------------------------------------------------- */
+/* BufferAttribute                                                             */
+/* -------------------------------------------------------------------------- */
+
+TriBufferAttribute* tri_buffer_attribute_new(const float* data, int count, int itemSize) {
+    TriBufferAttribute* a = (TriBufferAttribute*)tri__alloc(sizeof(TriBufferAttribute));
+    size_t bytes = sizeof(float) * (size_t)count * (size_t)itemSize;
+    a->array = tri__alloc(bytes > 0 ? bytes : 1);
+    if (data && bytes) memcpy(a->array, data, bytes);
+    a->arrayType = TRI_FLOAT32;
+    a->itemSize = itemSize;
+    a->count = count;
+    a->version = 1;
+    return a;
+}
+
+TriBufferAttribute* tri_index_attribute_new(const uint32_t* data, int count) {
+    TriBufferAttribute* a = (TriBufferAttribute*)tri__alloc(sizeof(TriBufferAttribute));
+    uint32_t maxIndex = 0;
+    for (int i = 0; i < count; i++) if (data[i] > maxIndex) maxIndex = data[i];
+    if (maxIndex < 65535) {
+        /* three.js picks Uint16 when it fits, too */
+        uint16_t* arr = (uint16_t*)tri__alloc(sizeof(uint16_t) * (size_t)(count > 0 ? count : 1));
+        for (int i = 0; i < count; i++) arr[i] = (uint16_t)data[i];
+        a->array = arr;
+        a->arrayType = TRI_UINT16;
+    } else {
+        uint32_t* arr = (uint32_t*)tri__alloc(sizeof(uint32_t) * (size_t)count);
+        memcpy(arr, data, sizeof(uint32_t) * (size_t)count);
+        a->array = arr;
+        a->arrayType = TRI_UINT32;
+    }
+    a->itemSize = 1;
+    a->count = count;
+    a->version = 1;
+    return a;
+}
+
+void tri_buffer_attribute_free(TriBufferAttribute* a) {
+    if (!a) return;
+    tri__renderer_release_attribute(a);
+    tri__free(a->array);
+    tri__free(a);
+}
+
+static float tri__attr_get(const TriBufferAttribute* a, int index, int component) {
+    if (component >= a->itemSize) return 0;
+    size_t i = (size_t)index * (size_t)a->itemSize + (size_t)component;
+    switch (a->arrayType) {
+    case TRI_FLOAT32: return ((const float*)a->array)[i];
+    case TRI_UINT16: return (float)((const uint16_t*)a->array)[i];
+    case TRI_UINT32: return (float)((const uint32_t*)a->array)[i];
+    }
+    return 0;
+}
+
+float tri_buffer_attribute_get_x(const TriBufferAttribute* a, int i) { return tri__attr_get(a, i, 0); }
+float tri_buffer_attribute_get_y(const TriBufferAttribute* a, int i) { return tri__attr_get(a, i, 1); }
+float tri_buffer_attribute_get_z(const TriBufferAttribute* a, int i) { return tri__attr_get(a, i, 2); }
+
+void tri_buffer_attribute_set_xyz(TriBufferAttribute* a, int index, float x, float y, float z) {
+    if (a->arrayType != TRI_FLOAT32) return;
+    float* f = (float*)a->array + (size_t)index * (size_t)a->itemSize;
+    if (a->itemSize > 0) f[0] = x;
+    if (a->itemSize > 1) f[1] = y;
+    if (a->itemSize > 2) f[2] = z;
+}
+
+/* -------------------------------------------------------------------------- */
+/* BufferGeometry                                                              */
+/* -------------------------------------------------------------------------- */
+
+TriBufferGeometry* tri_buffer_geometry_new(void) {
+    TriBufferGeometry* g = (TriBufferGeometry*)tri__alloc(sizeof(TriBufferGeometry));
+    g->_magic = TRI_MAGIC_GEOMETRY;
+    g->id = tri__next_id();
+    g->type = "BufferGeometry";
+    g->drawRange.start = 0;
+    g->drawRange.count = -1;
+    return g;
+}
+
+void tri_buffer_geometry_set_attribute(TriBufferGeometry* g, const char* name, TriBufferAttribute* attribute) {
+    for (int i = 0; i < g->attributeCount; i++) {
+        if (strcmp(g->attributes[i].name, name) == 0) {
+            if (g->attributes[i].attribute != attribute) tri_buffer_attribute_free(g->attributes[i].attribute);
+            g->attributes[i].attribute = attribute;
+            return;
+        }
+    }
+    if (g->attributeCount >= TRI_MAX_GEOMETRY_ATTRIBUTES) {
+        TRI_LOG_ERROR("tri_buffer_geometry_set_attribute: too many attributes (max %d)", TRI_MAX_GEOMETRY_ATTRIBUTES);
+        return;
+    }
+    snprintf(g->attributes[g->attributeCount].name, sizeof(g->attributes[0].name), "%s", name);
+    g->attributes[g->attributeCount].attribute = attribute;
+    g->attributeCount++;
+}
+
+TriBufferAttribute* tri_buffer_geometry_get_attribute(const TriBufferGeometry* g, const char* name) {
+    for (int i = 0; i < g->attributeCount; i++)
+        if (strcmp(g->attributes[i].name, name) == 0) return g->attributes[i].attribute;
+    return NULL;
+}
+
+void tri_buffer_geometry_set_index(TriBufferGeometry* g, TriBufferAttribute* index) {
+    if (g->index && g->index != index) tri_buffer_attribute_free(g->index);
+    g->index = index;
+}
+
+void tri_buffer_geometry_add_group(TriBufferGeometry* g, int start, int count, int materialIndex) {
+    if (g->groupCount >= TRI_MAX_GEOMETRY_GROUPS) {
+        TRI_LOG_ERROR("tri_buffer_geometry_add_group: too many groups (max %d)", TRI_MAX_GEOMETRY_GROUPS);
+        return;
+    }
+    TriGeometryGroup* gr = &g->groups[g->groupCount++];
+    gr->start = start;
+    gr->count = count;
+    gr->materialIndex = materialIndex;
+}
+
+static uint32_t tri__index_at(const TriBufferAttribute* index, int i) {
+    return index->arrayType == TRI_UINT16 ? ((const uint16_t*)index->array)[i] : ((const uint32_t*)index->array)[i];
+}
+
+void tri_buffer_geometry_compute_vertex_normals(TriBufferGeometry* g) {
+    TriBufferAttribute* pos = tri_buffer_geometry_get_attribute(g, "position");
+    if (!pos) return;
+    TriBufferAttribute* normal = tri_buffer_geometry_get_attribute(g, "normal");
+    if (!normal || normal->count != pos->count) {
+        normal = tri_buffer_attribute_new(NULL, pos->count, 3);
+        tri_buffer_geometry_set_attribute(g, "normal", normal);
+    } else {
+        memset(normal->array, 0, sizeof(float) * (size_t)normal->count * 3);
+    }
+    int triCount = g->index ? g->index->count / 3 : pos->count / 3;
+    for (int t = 0; t < triCount; t++) {
+        uint32_t ia = g->index ? tri__index_at(g->index, t * 3 + 0) : (uint32_t)(t * 3 + 0);
+        uint32_t ib = g->index ? tri__index_at(g->index, t * 3 + 1) : (uint32_t)(t * 3 + 1);
+        uint32_t ic = g->index ? tri__index_at(g->index, t * 3 + 2) : (uint32_t)(t * 3 + 2);
+        TriVector3 a = tri_vec3(tri_buffer_attribute_get_x(pos, (int)ia), tri_buffer_attribute_get_y(pos, (int)ia), tri_buffer_attribute_get_z(pos, (int)ia));
+        TriVector3 b = tri_vec3(tri_buffer_attribute_get_x(pos, (int)ib), tri_buffer_attribute_get_y(pos, (int)ib), tri_buffer_attribute_get_z(pos, (int)ib));
+        TriVector3 c = tri_vec3(tri_buffer_attribute_get_x(pos, (int)ic), tri_buffer_attribute_get_y(pos, (int)ic), tri_buffer_attribute_get_z(pos, (int)ic));
+        TriVector3 n = tri_vec3_cross(tri_vec3_sub(c, b), tri_vec3_sub(a, b));
+        uint32_t ids[3] = { ia, ib, ic };
+        for (int k = 0; k < 3; k++) {
+            float* f = (float*)normal->array + ids[k] * 3;
+            if (g->index) { f[0] += n.x; f[1] += n.y; f[2] += n.z; }
+            else { f[0] = n.x; f[1] = n.y; f[2] = n.z; }
+        }
+    }
+    for (int i = 0; i < normal->count; i++) {
+        float* f = (float*)normal->array + i * 3;
+        TriVector3 n = tri_vec3_normalize(tri_vec3(f[0], f[1], f[2]));
+        f[0] = n.x; f[1] = n.y; f[2] = n.z;
+    }
+    normal->needsUpdate = true;
+}
+
+void tri_buffer_geometry_dispose(TriBufferGeometry* g) {
+    if (!g) return;
+    for (int i = 0; i < g->attributeCount; i++) tri_buffer_attribute_free(g->attributes[i].attribute);
+    tri_buffer_attribute_free(g->index);
+    g->_magic = 0;
+    tri__free(g);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Growable arrays used by the generators                                      */
+/* -------------------------------------------------------------------------- */
+
+typedef struct { float* data; int len, cap; } TriFloatArray;
+typedef struct { uint32_t* data; int len, cap; } TriIndexArray;
+
+static void tri__fa_push(TriFloatArray* a, float v) {
+    if (a->len == a->cap) {
+        a->cap = a->cap ? a->cap * 2 : 64;
+        a->data = (float*)realloc(a->data, sizeof(float) * (size_t)a->cap);
+        if (!a->data) abort();
+    }
+    a->data[a->len++] = v;
+}
+
+static void tri__ia_push(TriIndexArray* a, uint32_t v) {
+    if (a->len == a->cap) {
+        a->cap = a->cap ? a->cap * 2 : 64;
+        a->data = (uint32_t*)realloc(a->data, sizeof(uint32_t) * (size_t)a->cap);
+        if (!a->data) abort();
+    }
+    a->data[a->len++] = v;
+}
+
+typedef struct {
+    TriFloatArray vertices, normals, uvs;
+    TriIndexArray indices;
+} TriGeometryBuilder;
+
+static TriBufferGeometry* tri__builder_finish(TriGeometryBuilder* b, TriBufferGeometry* g) {
+    tri_buffer_geometry_set_index(g, tri_index_attribute_new(b->indices.data, b->indices.len));
+    tri_buffer_geometry_set_attribute(g, "position", tri_buffer_attribute_new(b->vertices.data, b->vertices.len / 3, 3));
+    tri_buffer_geometry_set_attribute(g, "normal", tri_buffer_attribute_new(b->normals.data, b->normals.len / 3, 3));
+    tri_buffer_geometry_set_attribute(g, "uv", tri_buffer_attribute_new(b->uvs.data, b->uvs.len / 2, 2));
+    free(b->vertices.data);
+    free(b->normals.data);
+    free(b->uvs.data);
+    free(b->indices.data);
+    return g;
+}
+
+/* -------------------------------------------------------------------------- */
+/* BoxGeometry                                                                 */
+/* -------------------------------------------------------------------------- */
+
+/* u, v, w are component indices (0 = x, 1 = y, 2 = z), as in three.js buildPlane. */
+static void tri__box_build_plane(TriGeometryBuilder* b, TriBufferGeometry* g, int* numberOfVertices, int* groupStart,
+                                 int u, int v, int w, float udir, float vdir,
+                                 float width, float height, float depth, int gridX, int gridY, int materialIndex) {
+    float segmentWidth = width / (float)gridX;
+    float segmentHeight = height / (float)gridY;
+    float widthHalf = width / 2, heightHalf = height / 2, depthHalf = depth / 2;
+    int gridX1 = gridX + 1, gridY1 = gridY + 1;
+    int vertexCounter = 0, groupCount = 0;
+
+    for (int iy = 0; iy < gridY1; iy++) {
+        float y = (float)iy * segmentHeight - heightHalf;
+        for (int ix = 0; ix < gridX1; ix++) {
+            float x = (float)ix * segmentWidth - widthHalf;
+            float vec[3];
+            vec[u] = x * udir;
+            vec[v] = y * vdir;
+            vec[w] = depthHalf;
+            tri__fa_push(&b->vertices, vec[0]);
+            tri__fa_push(&b->vertices, vec[1]);
+            tri__fa_push(&b->vertices, vec[2]);
+            vec[u] = 0;
+            vec[v] = 0;
+            vec[w] = depth > 0 ? 1.0f : -1.0f;
+            tri__fa_push(&b->normals, vec[0]);
+            tri__fa_push(&b->normals, vec[1]);
+            tri__fa_push(&b->normals, vec[2]);
+            tri__fa_push(&b->uvs, (float)ix / (float)gridX);
+            tri__fa_push(&b->uvs, 1.0f - ((float)iy / (float)gridY));
+            vertexCounter++;
+        }
+    }
+    for (int iy = 0; iy < gridY; iy++) {
+        for (int ix = 0; ix < gridX; ix++) {
+            uint32_t a = (uint32_t)(*numberOfVertices + ix + gridX1 * iy);
+            uint32_t bb = (uint32_t)(*numberOfVertices + ix + gridX1 * (iy + 1));
+            uint32_t c = (uint32_t)(*numberOfVertices + (ix + 1) + gridX1 * (iy + 1));
+            uint32_t d = (uint32_t)(*numberOfVertices + (ix + 1) + gridX1 * iy);
+            tri__ia_push(&b->indices, a);
+            tri__ia_push(&b->indices, bb);
+            tri__ia_push(&b->indices, d);
+            tri__ia_push(&b->indices, bb);
+            tri__ia_push(&b->indices, c);
+            tri__ia_push(&b->indices, d);
+            groupCount += 6;
+        }
+    }
+    tri_buffer_geometry_add_group(g, *groupStart, groupCount, materialIndex);
+    *groupStart += groupCount;
+    *numberOfVertices += vertexCounter;
+}
+
+TriBufferGeometry* tri_box_geometry_new(float width, float height, float depth,
+                                        int widthSegments, int heightSegments, int depthSegments) {
+    if (widthSegments < 1) widthSegments = 1;
+    if (heightSegments < 1) heightSegments = 1;
+    if (depthSegments < 1) depthSegments = 1;
+    TriBufferGeometry* g = tri_buffer_geometry_new();
+    g->type = "BoxGeometry";
+    TriGeometryBuilder b;
+    memset(&b, 0, sizeof(b));
+    int numberOfVertices = 0, groupStart = 0;
+    enum { X = 0, Y = 1, Z = 2 };
+    tri__box_build_plane(&b, g, &numberOfVertices, &groupStart, Z, Y, X, -1, -1, depth, height, width, depthSegments, heightSegments, 0);  /* px */
+    tri__box_build_plane(&b, g, &numberOfVertices, &groupStart, Z, Y, X, 1, -1, depth, height, -width, depthSegments, heightSegments, 1);  /* nx */
+    tri__box_build_plane(&b, g, &numberOfVertices, &groupStart, X, Z, Y, 1, 1, width, depth, height, widthSegments, depthSegments, 2);    /* py */
+    tri__box_build_plane(&b, g, &numberOfVertices, &groupStart, X, Z, Y, 1, -1, width, depth, -height, widthSegments, depthSegments, 3);  /* ny */
+    tri__box_build_plane(&b, g, &numberOfVertices, &groupStart, X, Y, Z, 1, -1, width, height, depth, widthSegments, heightSegments, 4);  /* pz */
+    tri__box_build_plane(&b, g, &numberOfVertices, &groupStart, X, Y, Z, -1, -1, width, height, -depth, widthSegments, heightSegments, 5); /* nz */
+    return tri__builder_finish(&b, g);
+}
+
+/* -------------------------------------------------------------------------- */
+/* PlaneGeometry                                                               */
+/* -------------------------------------------------------------------------- */
+
+TriBufferGeometry* tri_plane_geometry_new(float width, float height, int widthSegments, int heightSegments) {
+    if (widthSegments < 1) widthSegments = 1;
+    if (heightSegments < 1) heightSegments = 1;
+    TriBufferGeometry* g = tri_buffer_geometry_new();
+    g->type = "PlaneGeometry";
+    TriGeometryBuilder b;
+    memset(&b, 0, sizeof(b));
+    float widthHalf = width / 2, heightHalf = height / 2;
+    int gridX = widthSegments, gridY = heightSegments, gridX1 = gridX + 1, gridY1 = gridY + 1;
+    float segmentWidth = width / (float)gridX, segmentHeight = height / (float)gridY;
+    for (int iy = 0; iy < gridY1; iy++) {
+        float y = (float)iy * segmentHeight - heightHalf;
+        for (int ix = 0; ix < gridX1; ix++) {
+            float x = (float)ix * segmentWidth - widthHalf;
+            tri__fa_push(&b.vertices, x);
+            tri__fa_push(&b.vertices, -y);
+            tri__fa_push(&b.vertices, 0);
+            tri__fa_push(&b.normals, 0);
+            tri__fa_push(&b.normals, 0);
+            tri__fa_push(&b.normals, 1);
+            tri__fa_push(&b.uvs, (float)ix / (float)gridX);
+            tri__fa_push(&b.uvs, 1.0f - ((float)iy / (float)gridY));
+        }
+    }
+    for (int iy = 0; iy < gridY; iy++) {
+        for (int ix = 0; ix < gridX; ix++) {
+            uint32_t a = (uint32_t)(ix + gridX1 * iy);
+            uint32_t bb = (uint32_t)(ix + gridX1 * (iy + 1));
+            uint32_t c = (uint32_t)((ix + 1) + gridX1 * (iy + 1));
+            uint32_t d = (uint32_t)((ix + 1) + gridX1 * iy);
+            tri__ia_push(&b.indices, a);
+            tri__ia_push(&b.indices, bb);
+            tri__ia_push(&b.indices, d);
+            tri__ia_push(&b.indices, bb);
+            tri__ia_push(&b.indices, c);
+            tri__ia_push(&b.indices, d);
+        }
+    }
+    return tri__builder_finish(&b, g);
+}
+
+/* -------------------------------------------------------------------------- */
+/* SphereGeometry                                                              */
+/* -------------------------------------------------------------------------- */
+
+TriBufferGeometry* tri_sphere_geometry_new(float radius, int widthSegments, int heightSegments,
+                                           float phiStart, float phiLength, float thetaStart, float thetaLength) {
+    if (widthSegments < 3) widthSegments = 3;
+    if (heightSegments < 2) heightSegments = 2;
+    TriBufferGeometry* g = tri_buffer_geometry_new();
+    g->type = "SphereGeometry";
+    TriGeometryBuilder b;
+    memset(&b, 0, sizeof(b));
+    float thetaEnd = fminf(thetaStart + thetaLength, TRI_PI);
+    uint32_t index = 0;
+    uint32_t* grid = (uint32_t*)tri__alloc(sizeof(uint32_t) * (size_t)(widthSegments + 1) * (size_t)(heightSegments + 1));
+    for (int iy = 0; iy <= heightSegments; iy++) {
+        float v = (float)iy / (float)heightSegments;
+        float uOffset = 0;
+        if (iy == 0 && thetaStart == 0) uOffset = 0.5f / (float)widthSegments;
+        else if (iy == heightSegments && thetaEnd == TRI_PI) uOffset = -0.5f / (float)widthSegments;
+        for (int ix = 0; ix <= widthSegments; ix++) {
+            float u = (float)ix / (float)widthSegments;
+            float x = -radius * cosf(phiStart + u * phiLength) * sinf(thetaStart + v * thetaLength);
+            float y = radius * cosf(thetaStart + v * thetaLength);
+            float z = radius * sinf(phiStart + u * phiLength) * sinf(thetaStart + v * thetaLength);
+            tri__fa_push(&b.vertices, x);
+            tri__fa_push(&b.vertices, y);
+            tri__fa_push(&b.vertices, z);
+            TriVector3 n = tri_vec3_normalize(tri_vec3(x, y, z));
+            tri__fa_push(&b.normals, n.x);
+            tri__fa_push(&b.normals, n.y);
+            tri__fa_push(&b.normals, n.z);
+            tri__fa_push(&b.uvs, u + uOffset);
+            tri__fa_push(&b.uvs, 1 - v);
+            grid[iy * (widthSegments + 1) + ix] = index++;
+        }
+    }
+    for (int iy = 0; iy < heightSegments; iy++) {
+        for (int ix = 0; ix < widthSegments; ix++) {
+            uint32_t a = grid[iy * (widthSegments + 1) + ix + 1];
+            uint32_t bb = grid[iy * (widthSegments + 1) + ix];
+            uint32_t c = grid[(iy + 1) * (widthSegments + 1) + ix];
+            uint32_t d = grid[(iy + 1) * (widthSegments + 1) + ix + 1];
+            if (iy != 0 || thetaStart > 0) {
+                tri__ia_push(&b.indices, a);
+                tri__ia_push(&b.indices, bb);
+                tri__ia_push(&b.indices, d);
+            }
+            if (iy != heightSegments - 1 || thetaEnd < TRI_PI) {
+                tri__ia_push(&b.indices, bb);
+                tri__ia_push(&b.indices, c);
+                tri__ia_push(&b.indices, d);
+            }
+        }
+    }
+    tri__free(grid);
+    return tri__builder_finish(&b, g);
+}

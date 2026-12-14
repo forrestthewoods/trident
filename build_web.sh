@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# WebAssembly + WebGL2 build with Emscripten. Requires emcc on PATH
+# (install emsdk, then `source <emsdk>/emsdk_env.sh`).
+#
+#   ./build_web.sh            release build of every example
+#   ./build_web.sh debug      debug build
+#
+# Output: build/web/<example>.html (+ .js/.wasm) and build/web/index.html.
+# Serve the folder over HTTP, e.g.:  python3 -m http.server -d build/web 8000
+set -euo pipefail
+cd "$(dirname "$0")"
+
+MODE=${1:-release}
+case "$MODE" in
+    debug)   OPT="-O0 -g" ;;
+    release) OPT="-O2 -DNDEBUG" ;;
+    *) echo "usage: $0 [debug|release]"; exit 1 ;;
+esac
+command -v emcc >/dev/null || { echo "emcc not found: install emsdk and source emsdk_env.sh"; exit 1; }
+
+OUT=build/web
+mkdir -p "$OUT/obj"
+CFLAGS="-std=c11 -Wall -Wextra $OPT -Iinclude -Isrc -Ithird_party/sokol"
+LDFLAGS="-sUSE_WEBGL2=1 -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sALLOW_MEMORY_GROWTH=1 --shell-file web/shell.html"
+
+echo "building libtrident ($MODE, wasm)"
+OBJS=()
+for src in src/*.c; do
+    obj="$OUT/obj/$(basename "${src%.c}").o"
+    if [ "$(basename "$src")" = "tri_sokol.c" ]; then
+        emcc -std=c11 $OPT -Isrc -Ithird_party/sokol -c "$src" -o "$obj"
+    else
+        emcc $CFLAGS -c "$src" -o "$obj"
+    fi
+    OBJS+=("$obj")
+done
+rm -f "$OUT/libtrident.a"
+emar rcs "$OUT/libtrident.a" "${OBJS[@]}"
+
+LINKS=""
+for dir in examples/*/; do
+    name=$(basename "$dir")
+    echo "building $name"
+    emcc $CFLAGS "$dir"main.c "$OUT/libtrident.a" $LDFLAGS -o "$OUT/$name.html"
+    LINKS="$LINKS    <li><a href=\"$name.html\">$name</a></li>\n"
+done
+printf "<!doctype html>\n<meta charset=\"utf-8\">\n<title>trident examples</title>\n<h1>trident examples</h1>\n<ul>\n$LINKS</ul>\n" > "$OUT/index.html"
+echo "done: $OUT/  (serve with: python3 -m http.server -d $OUT 8000)"

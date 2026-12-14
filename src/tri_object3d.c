@@ -1,0 +1,388 @@
+/* tri_object3d.c -- Object3D, Scene, Group, Mesh, cameras and lights. */
+#include "tri_internal.h"
+
+/* -------------------------------------------------------------------------- */
+/* Allocation and ids                                                          */
+/* -------------------------------------------------------------------------- */
+
+void* tri__alloc(size_t size) {
+    void* p = calloc(1, size);
+    if (!p) {
+        TRI_LOG_ERROR("out of memory (%zu bytes)", size);
+        abort();
+    }
+    return p;
+}
+
+void tri__free(void* ptr) { free(ptr); }
+
+uint32_t tri__next_id(void) {
+    static uint32_t next = 1;
+    return next++;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Type checks                                                                 */
+/* -------------------------------------------------------------------------- */
+
+bool tri_is_object3d(const void* object) {
+    return object && ((const TriObject3D*)object)->_magic == TRI_MAGIC_OBJECT3D;
+}
+
+TriObject3D* tri__as_object3d(void* object, const char* func) {
+    if (!tri_is_object3d(object)) {
+        TRI_LOG_ERROR("%s: argument is not an Object3D", func);
+        return NULL;
+    }
+    return (TriObject3D*)object;
+}
+
+bool tri__is_camera(const TriObject3D* o) {
+    return o->objectType == TRI_PERSPECTIVE_CAMERA || o->objectType == TRI_ORTHOGRAPHIC_CAMERA;
+}
+
+bool tri__is_light(const TriObject3D* o) {
+    return o->objectType == TRI_AMBIENT_LIGHT || o->objectType == TRI_DIRECTIONAL_LIGHT ||
+           o->objectType == TRI_POINT_LIGHT;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Construction                                                                */
+/* -------------------------------------------------------------------------- */
+
+static void tri__object3d_init(TriObject3D* o, TriObjectType objectType, const char* type) {
+    o->_magic = TRI_MAGIC_OBJECT3D;
+    o->objectType = objectType;
+    o->id = tri__next_id();
+    o->type = type;
+    o->up = tri_vec3(0, 1, 0); /* Object3D.DEFAULT_UP */
+    o->position = tri_vec3(0, 0, 0);
+    o->rotation = tri_euler(0, 0, 0, TRI_EULER_XYZ);
+    o->quaternion = tri_quat_identity();
+    o->scale = tri_vec3(1, 1, 1);
+    o->matrix = tri_mat4_identity();
+    o->matrixWorld = tri_mat4_identity();
+    o->matrixAutoUpdate = true;
+    o->matrixWorldAutoUpdate = true;
+    o->matrixWorldNeedsUpdate = false;
+    o->visible = true;
+    o->frustumCulled = true;
+    o->_syncedRotation = o->rotation;
+    o->_syncedQuaternion = o->quaternion;
+}
+
+static void* tri__object_new(size_t size, TriObjectType objectType, const char* type) {
+    TriObject3D* o = (TriObject3D*)tri__alloc(size);
+    tri__object3d_init(o, objectType, type);
+    return o;
+}
+
+TriObject3D* tri_object3d_new(void) { return (TriObject3D*)tri__object_new(sizeof(TriObject3D), TRI_OBJECT3D, "Object3D"); }
+TriGroup* tri_group_new(void) { return (TriGroup*)tri__object_new(sizeof(TriGroup), TRI_GROUP, "Group"); }
+
+TriScene* tri_scene_new(void) {
+    TriScene* s = (TriScene*)tri__object_new(sizeof(TriScene), TRI_SCENE, "Scene");
+    return s;
+}
+
+TriMesh* tri_mesh_new(TriBufferGeometry* geometry, void* material) {
+    TriMesh* m = (TriMesh*)tri__object_new(sizeof(TriMesh), TRI_MESH, "Mesh");
+    m->geometry = geometry;
+    m->material = material ? tri__as_material(material, "tri_mesh_new") : NULL;
+    return m;
+}
+
+static void tri__camera_init(TriCamera* c) {
+    c->matrixWorldInverse = tri_mat4_identity();
+    c->projectionMatrix = tri_mat4_identity();
+    c->projectionMatrixInverse = tri_mat4_identity();
+}
+
+TriPerspectiveCamera* tri_perspective_camera_new(float fov, float aspect, float near, float far) {
+    TriPerspectiveCamera* c = (TriPerspectiveCamera*)tri__object_new(sizeof(TriPerspectiveCamera), TRI_PERSPECTIVE_CAMERA, "PerspectiveCamera");
+    tri__camera_init((TriCamera*)c);
+    c->fov = fov;
+    c->aspect = aspect;
+    c->near = near;
+    c->far = far;
+    c->zoom = 1;
+    tri_camera_update_projection_matrix(c);
+    return c;
+}
+
+TriOrthographicCamera* tri_orthographic_camera_new(float left, float right, float top, float bottom, float near, float far) {
+    TriOrthographicCamera* c = (TriOrthographicCamera*)tri__object_new(sizeof(TriOrthographicCamera), TRI_ORTHOGRAPHIC_CAMERA, "OrthographicCamera");
+    tri__camera_init((TriCamera*)c);
+    c->left = left;
+    c->right = right;
+    c->top = top;
+    c->bottom = bottom;
+    c->near = near;
+    c->far = far;
+    c->zoom = 1;
+    tri_camera_update_projection_matrix(c);
+    return c;
+}
+
+void tri_camera_update_projection_matrix(void* camera) {
+    TriObject3D* o = tri__as_object3d(camera, "tri_camera_update_projection_matrix");
+    if (!o) return;
+    if (o->objectType == TRI_PERSPECTIVE_CAMERA) {
+        /* PerspectiveCamera.updateProjectionMatrix (no view offset / filmOffset yet) */
+        TriPerspectiveCamera* c = (TriPerspectiveCamera*)o;
+        float near = c->near;
+        float top = near * tanf(tri_deg_to_rad(0.5f * c->fov)) / c->zoom;
+        float height = 2 * top;
+        float width = c->aspect * height;
+        float left = -0.5f * width;
+        c->projectionMatrix = tri_mat4_make_perspective(left, left + width, top, top - height, near, c->far);
+        c->projectionMatrixInverse = tri_mat4_invert(&c->projectionMatrix);
+    } else if (o->objectType == TRI_ORTHOGRAPHIC_CAMERA) {
+        TriOrthographicCamera* c = (TriOrthographicCamera*)o;
+        float dx = (c->right - c->left) / (2 * c->zoom);
+        float dy = (c->top - c->bottom) / (2 * c->zoom);
+        float cx = (c->right + c->left) / 2;
+        float cy = (c->top + c->bottom) / 2;
+        c->projectionMatrix = tri_mat4_make_orthographic(cx - dx, cx + dx, cy + dy, cy - dy, c->near, c->far);
+        c->projectionMatrixInverse = tri_mat4_invert(&c->projectionMatrix);
+    } else {
+        TRI_LOG_ERROR("tri_camera_update_projection_matrix: object is not a camera");
+    }
+}
+
+static void* tri__light_new(size_t size, TriObjectType objectType, const char* type, uint32_t hex, float intensity) {
+    TriLight* l = (TriLight*)tri__object_new(size, objectType, type);
+    l->color = tri_color_hex(hex);
+    l->intensity = intensity;
+    return l;
+}
+
+TriAmbientLight* tri_ambient_light_new(uint32_t hex, float intensity) {
+    return (TriAmbientLight*)tri__light_new(sizeof(TriAmbientLight), TRI_AMBIENT_LIGHT, "AmbientLight", hex, intensity);
+}
+
+TriDirectionalLight* tri_directional_light_new(uint32_t hex, float intensity) {
+    TriDirectionalLight* l = (TriDirectionalLight*)tri__light_new(sizeof(TriDirectionalLight), TRI_DIRECTIONAL_LIGHT, "DirectionalLight", hex, intensity);
+    l->position = tri_vec3(0, 1, 0); /* Object3D.DEFAULT_UP, as in three.js */
+    l->target = tri_object3d_new();
+    tri_object3d_update_matrix(l);
+    return l;
+}
+
+TriPointLight* tri_point_light_new(uint32_t hex, float intensity, float distance, float decay) {
+    TriPointLight* l = (TriPointLight*)tri__light_new(sizeof(TriPointLight), TRI_POINT_LIGHT, "PointLight", hex, intensity);
+    l->distance = distance;
+    l->decay = decay;
+    return l;
+}
+
+void tri_object3d_free(void* object) {
+    TriObject3D* o = tri__as_object3d(object, "tri_object3d_free");
+    if (!o) return;
+    if (o->parent) tri_object3d_remove(o->parent, o);
+    while (o->childrenCount > 0) {
+        TriObject3D* child = o->children[o->childrenCount - 1];
+        tri_object3d_free(child); /* removes itself from o->children */
+    }
+    if (o->objectType == TRI_DIRECTIONAL_LIGHT) {
+        TriDirectionalLight* l = (TriDirectionalLight*)o;
+        if (l->target && !l->target->parent) tri_object3d_free(l->target);
+    }
+    tri__free(o->children);
+    o->_magic = 0;
+    tri__free(o);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Hierarchy                                                                   */
+/* -------------------------------------------------------------------------- */
+
+void tri_object3d_add(void* parent, void* child) {
+    TriObject3D* p = tri__as_object3d(parent, "tri_object3d_add");
+    TriObject3D* c = tri__as_object3d(child, "tri_object3d_add");
+    if (!p || !c) return;
+    if (p == c) {
+        TRI_LOG_ERROR("tri_object3d_add: an object can't be added as a child of itself");
+        return;
+    }
+    if (c->parent) tri_object3d_remove(c->parent, c);
+    if (p->childrenCount == p->_childrenCapacity) {
+        int cap = p->_childrenCapacity ? p->_childrenCapacity * 2 : 4;
+        TriObject3D** children = (TriObject3D**)realloc(p->children, sizeof(TriObject3D*) * (size_t)cap);
+        if (!children) { TRI_LOG_ERROR("out of memory"); abort(); }
+        p->children = children;
+        p->_childrenCapacity = cap;
+    }
+    p->children[p->childrenCount++] = c;
+    c->parent = p;
+}
+
+void tri_object3d_remove(void* parent, void* child) {
+    TriObject3D* p = tri__as_object3d(parent, "tri_object3d_remove");
+    TriObject3D* c = tri__as_object3d(child, "tri_object3d_remove");
+    if (!p || !c) return;
+    for (int i = 0; i < p->childrenCount; i++) {
+        if (p->children[i] == c) {
+            memmove(&p->children[i], &p->children[i + 1], sizeof(TriObject3D*) * (size_t)(p->childrenCount - i - 1));
+            p->childrenCount--;
+            c->parent = NULL;
+            return;
+        }
+    }
+}
+
+void tri_object3d_set_name(void* object, const char* name) {
+    TriObject3D* o = tri__as_object3d(object, "tri_object3d_set_name");
+    if (!o) return;
+    snprintf(o->name, sizeof(o->name), "%s", name ? name : "");
+}
+
+void* tri_object3d_get_object_by_name(void* object, const char* name) {
+    TriObject3D* o = tri__as_object3d(object, "tri_object3d_get_object_by_name");
+    if (!o || !name) return NULL;
+    if (strcmp(o->name, name) == 0) return o;
+    for (int i = 0; i < o->childrenCount; i++) {
+        void* found = tri_object3d_get_object_by_name(o->children[i], name);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+void tri_object3d_traverse(void* object, void (*callback)(TriObject3D*, void*), void* user) {
+    TriObject3D* o = tri__as_object3d(object, "tri_object3d_traverse");
+    if (!o) return;
+    callback(o, user);
+    for (int i = 0; i < o->childrenCount; i++) tri_object3d_traverse(o->children[i], callback, user);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Transforms                                                                  */
+/* -------------------------------------------------------------------------- */
+
+static bool tri__euler_eq(TriEuler a, TriEuler b) {
+    return a.x == b.x && a.y == b.y && a.z == b.z && a.order == b.order;
+}
+
+static bool tri__quat_eq(TriQuaternion a, TriQuaternion b) {
+    return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
+}
+
+void tri__sync_rotation(TriObject3D* o) {
+    bool rotChanged = !tri__euler_eq(o->rotation, o->_syncedRotation);
+    bool quatChanged = !tri__quat_eq(o->quaternion, o->_syncedQuaternion);
+    if (rotChanged) {
+        /* If both changed, rotation wins (it's what ported demos poke at most). */
+        o->quaternion = tri_quat_set_from_euler(o->rotation);
+    } else if (quatChanged) {
+        o->rotation = tri_euler_set_from_quaternion(o->quaternion, o->rotation.order);
+    }
+    o->_syncedRotation = o->rotation;
+    o->_syncedQuaternion = o->quaternion;
+}
+
+void tri_object3d_update_matrix(void* object) {
+    TriObject3D* o = tri__as_object3d(object, "tri_object3d_update_matrix");
+    if (!o) return;
+    tri__sync_rotation(o);
+    o->matrix = tri_mat4_compose(o->position, o->quaternion, o->scale);
+    o->matrixWorldNeedsUpdate = true;
+}
+
+static void tri__after_world_update(TriObject3D* o) {
+    if (tri__is_camera(o)) {
+        TriCamera* c = (TriCamera*)o;
+        c->matrixWorldInverse = tri_mat4_invert(&c->matrixWorld);
+    }
+}
+
+void tri_object3d_update_matrix_world(void* object, bool force) {
+    TriObject3D* o = tri__as_object3d(object, "tri_object3d_update_matrix_world");
+    if (!o) return;
+    if (o->matrixAutoUpdate) tri_object3d_update_matrix(o);
+    if (o->matrixWorldNeedsUpdate || force) {
+        if (o->matrixWorldAutoUpdate) {
+            if (o->parent) o->matrixWorld = tri_mat4_multiply(&o->parent->matrixWorld, &o->matrix);
+            else o->matrixWorld = o->matrix;
+            tri__after_world_update(o);
+        }
+        o->matrixWorldNeedsUpdate = false;
+        force = true;
+    }
+    for (int i = 0; i < o->childrenCount; i++) tri_object3d_update_matrix_world(o->children[i], force);
+}
+
+void tri_object3d_update_world_matrix(void* object, bool updateParents, bool updateChildren) {
+    TriObject3D* o = tri__as_object3d(object, "tri_object3d_update_world_matrix");
+    if (!o) return;
+    if (updateParents && o->parent) tri_object3d_update_world_matrix(o->parent, true, false);
+    if (o->matrixAutoUpdate) tri_object3d_update_matrix(o);
+    if (o->matrixWorldAutoUpdate) {
+        if (o->parent) o->matrixWorld = tri_mat4_multiply(&o->parent->matrixWorld, &o->matrix);
+        else o->matrixWorld = o->matrix;
+        tri__after_world_update(o);
+    }
+    if (updateChildren) {
+        for (int i = 0; i < o->childrenCount; i++) tri_object3d_update_world_matrix(o->children[i], false, true);
+    }
+}
+
+void tri_object3d_look_at(void* object, float x, float y, float z) {
+    TriObject3D* o = tri__as_object3d(object, "tri_object3d_look_at");
+    if (!o) return;
+    TriVector3 target = tri_vec3(x, y, z);
+    tri_object3d_update_world_matrix(o, true, false);
+    TriVector3 position = tri_vec3_set_from_matrix_position(&o->matrixWorld);
+    TriMatrix4 m;
+    if (tri__is_camera(o) || tri__is_light(o)) m = tri_mat4_look_at(position, target, o->up);
+    else m = tri_mat4_look_at(target, position, o->up);
+    TriQuaternion q = tri_quat_set_from_rotation_matrix(&m);
+    if (o->parent) {
+        TriMatrix4 pm = o->parent->matrixWorld;
+        TriQuaternion pq;
+        tri_mat4_decompose(&pm, NULL, &pq, NULL);
+        q = tri_quat_multiply(tri_quat_invert(pq), q);
+    }
+    o->quaternion = q;
+    o->rotation = tri_euler_set_from_quaternion(q, o->rotation.order);
+    o->_syncedRotation = o->rotation;
+    o->_syncedQuaternion = o->quaternion;
+}
+
+void tri_object3d_rotate_on_axis(void* object, TriVector3 axis, float angle) {
+    TriObject3D* o = tri__as_object3d(object, "tri_object3d_rotate_on_axis");
+    if (!o) return;
+    tri__sync_rotation(o);
+    o->quaternion = tri_quat_multiply(o->quaternion, tri_quat_set_from_axis_angle(axis, angle));
+    o->rotation = tri_euler_set_from_quaternion(o->quaternion, o->rotation.order);
+    o->_syncedRotation = o->rotation;
+    o->_syncedQuaternion = o->quaternion;
+}
+
+void tri_object3d_rotate_x(void* object, float angle) { tri_object3d_rotate_on_axis(object, tri_vec3(1, 0, 0), angle); }
+void tri_object3d_rotate_y(void* object, float angle) { tri_object3d_rotate_on_axis(object, tri_vec3(0, 1, 0), angle); }
+void tri_object3d_rotate_z(void* object, float angle) { tri_object3d_rotate_on_axis(object, tri_vec3(0, 0, 1), angle); }
+
+void tri_object3d_translate_on_axis(void* object, TriVector3 axis, float distance) {
+    TriObject3D* o = tri__as_object3d(object, "tri_object3d_translate_on_axis");
+    if (!o) return;
+    tri__sync_rotation(o);
+    TriVector3 v = tri_vec3_apply_quaternion(axis, o->quaternion);
+    o->position = tri_vec3_add(o->position, tri_vec3_multiply_scalar(v, distance));
+}
+
+TriVector3 tri_object3d_get_world_position(void* object) {
+    TriObject3D* o = tri__as_object3d(object, "tri_object3d_get_world_position");
+    if (!o) return tri_vec3(0, 0, 0);
+    tri_object3d_update_world_matrix(o, true, false);
+    return tri_vec3_set_from_matrix_position(&o->matrixWorld);
+}
+
+TriVector3 tri_object3d_get_world_direction(void* object) {
+    TriObject3D* o = tri__as_object3d(object, "tri_object3d_get_world_direction");
+    if (!o) return tri_vec3(0, 0, 1);
+    tri_object3d_update_world_matrix(o, true, false);
+    const float* e = o->matrixWorld.elements;
+    TriVector3 d = tri_vec3_normalize(tri_vec3(e[8], e[9], e[10]));
+    /* cameras look down their local -Z axis */
+    return tri__is_camera(o) ? tri_vec3_negate(d) : d;
+}

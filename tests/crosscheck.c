@@ -1,0 +1,211 @@
+/*
+    crosscheck.c -- prints the results of many trident math / scene-graph /
+    geometry operations as JSON. tests/crosscheck.mjs runs the exact same
+    operations with the real three.js and compares every number.
+
+    Keep the two files in sync: each check has the same name in both.
+*/
+#include "trident.h"
+
+#include <stdio.h>
+
+static int first = 1;
+
+static void begin(const char* name) {
+    printf("%s\n  \"%s\": [", first ? "{" : ",", name);
+    first = 0;
+}
+static void num(float v, int* n) { printf("%s%.9g", (*n)++ ? ", " : "", (double)v); }
+static void end(void) { printf("]"); }
+
+static void out_floats(const char* name, const float* v, int count) {
+    int n = 0;
+    begin(name);
+    for (int i = 0; i < count; i++) num(v[i], &n);
+    end();
+}
+static void out_mat4(const char* name, const TriMatrix4* m) { out_floats(name, m->elements, 16); }
+static void out_vec3(const char* name, TriVector3 v) { float f[3] = { v.x, v.y, v.z }; out_floats(name, f, 3); }
+static void out_quat(const char* name, TriQuaternion q) { float f[4] = { q.x, q.y, q.z, q.w }; out_floats(name, f, 4); }
+static void out_euler(const char* name, TriEuler e) { float f[3] = { e.x, e.y, e.z }; out_floats(name, f, 3); }
+static void out_color(const char* name, TriColor c) { float f[3] = { c.r, c.g, c.b }; out_floats(name, f, 3); }
+
+static void out_attr(const char* name, const TriBufferAttribute* a) {
+    int n = 0;
+    begin(name);
+    for (int i = 0; i < a->count * a->itemSize; i++) {
+        float v = a->arrayType == TRI_FLOAT32 ? ((const float*)a->array)[i]
+                : a->arrayType == TRI_UINT16 ? (float)((const uint16_t*)a->array)[i]
+                : (float)((const uint32_t*)a->array)[i];
+        num(v, &n);
+    }
+    end();
+}
+
+static void out_geometry(const char* name, const TriBufferGeometry* g) {
+    char key[128];
+    const char* attrs[] = { "position", "normal", "uv" };
+    for (int i = 0; i < 3; i++) {
+        snprintf(key, sizeof(key), "%s.%s", name, attrs[i]);
+        out_attr(key, tri_buffer_geometry_get_attribute(g, attrs[i]));
+    }
+    snprintf(key, sizeof(key), "%s.index", name);
+    out_attr(key, g->index);
+    int n = 0;
+    snprintf(key, sizeof(key), "%s.groups", name);
+    begin(key);
+    for (int i = 0; i < g->groupCount; i++) {
+        num((float)g->groups[i].start, &n);
+        num((float)g->groups[i].count, &n);
+        num((float)g->groups[i].materialIndex, &n);
+    }
+    end();
+}
+
+int main(void) {
+    const char* orders[] = { "XYZ", "YXZ", "ZXY", "ZYX", "YZX", "XZY" };
+    char key[128];
+
+    /* Euler <-> Quaternion for every order */
+    for (int o = 0; o < 6; o++) {
+        TriEuler e = tri_euler(0.3f, -1.2f, 2.1f, (TriEulerOrder)o);
+        TriQuaternion q = tri_quat_set_from_euler(e);
+        snprintf(key, sizeof(key), "quat_from_euler_%s", orders[o]);
+        out_quat(key, q);
+        TriQuaternion q2 = tri_quat_normalize((TriQuaternion){ 0.1f, 0.7f, -0.3f, 0.5f });
+        snprintf(key, sizeof(key), "euler_from_quat_%s", orders[o]);
+        out_euler(key, tri_euler_set_from_quaternion(q2, (TriEulerOrder)o));
+    }
+
+    /* Matrix4 */
+    TriQuaternion q = tri_quat_set_from_axis_angle(tri_vec3_normalize(tri_vec3(1, 2, 3)), 0.8f);
+    TriMatrix4 m = tri_mat4_compose(tri_vec3(1, -2, 3), q, tri_vec3(2, 0.5f, 1.5f));
+    out_mat4("mat4_compose", &m);
+    TriMatrix4 inv = tri_mat4_invert(&m);
+    out_mat4("mat4_invert", &inv);
+    float det = tri_mat4_determinant(&m);
+    out_floats("mat4_determinant", &det, 1);
+    TriVector3 dp, ds;
+    TriQuaternion dq;
+    tri_mat4_decompose(&m, &dp, &dq, &ds);
+    out_vec3("mat4_decompose_position", dp);
+    out_quat("mat4_decompose_quaternion", dq);
+    out_vec3("mat4_decompose_scale", ds);
+    TriMatrix4 rx = tri_mat4_make_rotation_x(0.4f), ry = tri_mat4_make_rotation_y(-0.9f);
+    TriMatrix4 mul = tri_mat4_multiply(&rx, &ry);
+    out_mat4("mat4_multiply", &mul);
+    TriMatrix4 la = tri_mat4_look_at(tri_vec3(1, 2, 3), tri_vec3(-1, 0.5f, 0), tri_vec3(0, 1, 0));
+    out_mat4("mat4_look_at", &la);
+    TriMatrix4 axis = tri_mat4_make_rotation_axis(tri_vec3_normalize(tri_vec3(-1, 1, 0.5f)), 1.1f);
+    out_mat4("mat4_rotation_axis", &axis);
+    out_vec3("vec3_apply_matrix4", tri_vec3_apply_matrix4(tri_vec3(0.5f, -1, 2), &m));
+    out_vec3("vec3_apply_quaternion", tri_vec3_apply_quaternion(tri_vec3(0.5f, -1, 2), q));
+    TriMatrix3 nm = tri_mat3_get_normal_matrix(&m);
+    out_floats("mat3_normal_matrix", nm.elements, 9);
+    TriQuaternion qa = tri_quat_set_from_euler(tri_euler(0.1f, 0.2f, 0.3f, TRI_EULER_XYZ));
+    TriQuaternion qb = tri_quat_set_from_euler(tri_euler(-1.0f, 2.0f, 0.5f, TRI_EULER_XYZ));
+    out_quat("quat_slerp", tri_quat_slerp(qa, qb, 0.35f));
+    out_quat("quat_multiply", tri_quat_multiply(qa, qb));
+    out_quat("quat_from_rotation_matrix", tri_quat_set_from_rotation_matrix(&axis));
+
+    /* Cameras */
+    TriPerspectiveCamera* pc = tri_perspective_camera_new(75, 1.6f, 0.1f, 1000);
+    out_mat4("perspective_projection", &pc->projectionMatrix);
+    pc->zoom = 2;
+    pc->fov = 40;
+    tri_camera_update_projection_matrix(pc);
+    out_mat4("perspective_projection_zoom", &pc->projectionMatrix);
+    TriOrthographicCamera* oc = tri_orthographic_camera_new(-4, 4, 3, -3, 0.5f, 50);
+    out_mat4("orthographic_projection", &oc->projectionMatrix);
+
+    /* Scene graph */
+    TriScene* scene = tri_scene_new();
+    TriGroup* parent = tri_group_new();
+    parent->position = tri_vec3(1, 2, 3);
+    parent->rotation = tri_euler(0.2f, 0.4f, -0.6f, TRI_EULER_XYZ);
+    parent->scale = tri_vec3(1, 2, 0.5f);
+    tri_object3d_add(scene, parent);
+    TriObject3D* child = tri_object3d_new();
+    child->position = tri_vec3(-1, 0.5f, 2);
+    child->rotation = tri_euler(1.0f, -0.3f, 0.25f, TRI_EULER_YXZ);
+    tri_object3d_add(parent, child);
+    tri_object3d_update_matrix_world(scene, false);
+    out_mat4("child_matrix_world", &child->matrixWorld);
+    out_vec3("child_world_position", tri_object3d_get_world_position(child));
+    out_vec3("child_world_direction", tri_object3d_get_world_direction(child));
+
+    /* quaternion set directly wins over rotation (lazy sync) */
+    TriObject3D* qobj = tri_object3d_new();
+    qobj->quaternion = tri_quat_set_from_axis_angle(tri_vec3(0, 1, 0), 0.7f);
+    tri_object3d_update_matrix(qobj);
+    out_mat4("quaternion_set_matrix", &qobj->matrix);
+    out_euler("quaternion_set_rotation", qobj->rotation);
+
+    /* lookAt for a camera and for a regular object inside a rotated parent */
+    TriPerspectiveCamera* cam = tri_perspective_camera_new(50, 1, 0.1f, 100);
+    cam->position = tri_vec3(3, 4, 5);
+    tri_object3d_look_at(cam, 0, 1, 0);
+    out_quat("camera_look_at_quaternion", cam->quaternion);
+    tri_object3d_update_matrix_world(cam, false);
+    out_mat4("camera_matrix_world_inverse", &cam->matrixWorldInverse);
+    out_vec3("camera_world_direction", tri_object3d_get_world_direction(cam));
+    TriObject3D* looker = tri_object3d_new();
+    looker->position = tri_vec3(0.5f, 0, 1);
+    tri_object3d_add(parent, looker);
+    tri_object3d_look_at(looker, 2, -1, 4);
+    out_quat("object_look_at_in_parent", looker->quaternion);
+
+    TriObject3D* rot = tri_object3d_new();
+    tri_object3d_rotate_x(rot, 0.5f);
+    tri_object3d_rotate_y(rot, -0.25f);
+    tri_object3d_translate_on_axis(rot, tri_vec3(0, 0, 1), 2);
+    out_quat("rotate_xy_quaternion", rot->quaternion);
+    out_euler("rotate_xy_rotation", rot->rotation);
+    out_vec3("translate_on_axis", rot->position);
+
+    TriDirectionalLight* dl = tri_directional_light_new(0xffffff, 1);
+    out_vec3("directional_light_default_position", dl->position);
+
+    /* Geometry */
+    TriBufferGeometry* box = tri_box_geometry_new(1, 2, 3, 2, 3, 4);
+    out_geometry("box", box);
+    TriBufferGeometry* sphere = tri_sphere_geometry_new(1.5f, 8, 6, 0, 2 * TRI_PI, 0, TRI_PI);
+    out_geometry("sphere", sphere);
+    TriBufferGeometry* partial = tri_sphere_geometry_new(1, 5, 4, 0.3f, 4.0f, 0.5f, 1.5f);
+    out_geometry("sphere_partial", partial);
+    TriBufferGeometry* plane = tri_plane_geometry_new(2, 3, 2, 3);
+    out_geometry("plane", plane);
+
+    /* computeVertexNormals on an indexed custom geometry */
+    float verts[] = { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1 };
+    uint32_t idx[] = { 0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 4, 2 };
+    TriBufferGeometry* custom = tri_buffer_geometry_new();
+    tri_buffer_geometry_set_attribute(custom, "position", tri_buffer_attribute_new(verts, 5, 3));
+    tri_buffer_geometry_set_index(custom, tri_index_attribute_new(idx, 12));
+    tri_buffer_geometry_compute_vertex_normals(custom);
+    out_attr("compute_vertex_normals", tri_buffer_geometry_get_attribute(custom, "normal"));
+
+    /* Color */
+    out_color("color_hex", tri_color_hex(0x3a7fd5));
+    out_color("color_hex_dark", tri_color_hex(0x020304));
+    out_color("color_hsl", tri_color_hsl(0.61f, 0.7f, 0.45f));
+    float hex = (float)tri_color_get_hex(tri_color_hex(0x3a7fd5));
+    out_floats("color_get_hex", &hex, 1);
+
+    printf("\n}\n");
+
+    /* release everything, so sanitizer builds can check the free functions for leaks */
+    tri_object3d_free(scene); /* frees parent, child and looker too */
+    tri_object3d_free(pc);
+    tri_object3d_free(oc);
+    tri_object3d_free(qobj);
+    tri_object3d_free(cam);
+    tri_object3d_free(rot);
+    tri_object3d_free(dl);
+    tri_buffer_geometry_dispose(box);
+    tri_buffer_geometry_dispose(sphere);
+    tri_buffer_geometry_dispose(partial);
+    tri_buffer_geometry_dispose(plane);
+    tri_buffer_geometry_dispose(custom);
+    return 0;
+}
