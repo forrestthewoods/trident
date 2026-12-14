@@ -17,7 +17,7 @@ const { chromium } = require('playwright');
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const WEB = join(ROOT, 'build', 'web');
 const STOP_FRAME = Number(process.env.TRI_STOP_FRAME || 90);
-const QUERY = `?fixedStep=16.6667&stopFrame=${STOP_FRAME}`;
+const QUERY = `?fixedStep=16.6667&stopFrame=${STOP_FRAME}&ui=0`;  // ui=0: examples hide their overlay UI (three.js has none)
 const MAX_MEAN_DIFF = 1.5;      // mean absolute difference per channel (0-255)
 const MAX_BAD_PIXELS = 0.01;    // fraction of pixels with a channel off by more than 24
 

@@ -9,6 +9,18 @@ https://github.com/floooh/sokol, zlib/libpng license. The full text is in [third
 https://github.com/nothings/stb, by Sean Barrett. Public domain (Unlicense) or MIT, at your choice;
 the license text is at the end of [third_party/stb/stb_image.h](third_party/stb/stb_image.h).
 
+## stb_truetype (vendored in third_party/stb)
+
+https://github.com/nothings/stb v1.28, by Sean Barrett. Public domain (Unlicense) or MIT, at your
+choice; the license text is at the end of [third_party/stb/stb_truetype.h](third_party/stb/stb_truetype.h).
+Bakes the overlay UI font (src/tri_ui.c).
+
+## Space Grotesk (embedded in src/tri_ui_font.h)
+
+https://github.com/floriankarsten/space-grotesk, SpaceGrotesk-Medium.ttf, Copyright 2020 The Space
+Grotesk Project Authors. SIL Open Font License 1.1: [third_party/fonts/OFL.txt](third_party/fonts/OFL.txt).
+src/tri_ui_font.h is the font file as a C array (tools/embed_file.py).
+
 ## earcut (ported in src/tri_earcut.c)
 
 A C port of https://github.com/mapbox/earcut v3.0.2 (the copy three.js r187 bundles).

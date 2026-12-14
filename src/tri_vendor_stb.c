@@ -6,3 +6,7 @@
 #define STBI_NO_PNM
 #define STBI_NO_STDIO
 #include "../third_party/stb/stb_image.h"
+
+/* stb_truetype (public domain / MIT): the overlay UI font (src/tri_ui.c) */
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "../third_party/stb/stb_truetype.h"

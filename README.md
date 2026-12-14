@@ -50,6 +50,7 @@ Working and tested against three.js:
 - **Animation**: AnimationMixer, AnimationAction (weights, fades, cross-fades with warping, loop/finished events, LoopOnce/Repeat/PingPong, additive blending), AnimationClip, Vector/Quaternion/Number KeyframeTracks (discrete, linear, glTF cubic spline).
 - **Post-processing**: EffectComposer, RenderPass, ShaderPass, UnrealBloomPass, OutputPass, FullScreenQuad, custom passes (TRI_PASS_FIELDS + methods).
 - **More geometry**: Cylinder, Cone, Circle, Ring, Lathe, Capsule, RoundedBox (addon), and Shape / Path with line, quadratic, cubic, spline and ellipse curves, holes, ShapeGeometry and ExtrudeGeometry with bevels (earcut triangulation). All cross-checked vertex for vertex against three.js.
+- **Overlay UI** (trident-specific, since three.js demos use HTML): immediate-mode `tri_ui_*` panels, SDF text with an embedded font, buttons, toggles and sliders drawn over the frame. `tri_url_search_param` reads the page query (`?ui=0` hides example overlays in tests).
 - **First-person and collision**: PointerLockControls, pointer lock and `KeyboardEvent.code` input, `performance.now()`, Capsule, Sphere, Octree (capsule / sphere / box / ray queries) and OctreeHelper, all from three.js's addons.
 - **GPGPU**: GPUComputationRenderer (float ping-pong render targets, variables with dependencies, vertex-shader texture reads). Compute programs use `#include <gpucomputation_vertex>`; work that three.js does on the GPU during init runs at the start of the first frame.
 - **Skinning**: Bone, Skeleton (bone texture), SkinnedMesh (GPU skinning, shadows), SkeletonHelper.
@@ -75,6 +76,7 @@ Next: GPGPU (milestone demo 6), then the roadmap to the Afterlight demo.
 | [loader_gltf](examples/loader_gltf/main.c) | [webgl_loader_gltf](https://threejs.org/examples/#webgl_loader_gltf) | `[` / `]` change backgroundBlurriness (the original uses lil-gui); loads synchronously |
 | [animation_skinning_blending](examples/animation_skinning_blending/main.c) | [webgl_animation_skinning_blending](https://threejs.org/examples/#webgl_animation_skinning_blending) | keys 1-4 cross-fade, K skeleton, P pause, N step, +/- speed (the original uses lil-gui) |
 | [postprocessing_unreal_bloom](examples/postprocessing_unreal_bloom/main.c) | [webgl_postprocessing_unreal_bloom](https://threejs.org/examples/#webgl_postprocessing_unreal_bloom) | T/G threshold, S/X strength, R/F radius, E/D exposure (the original uses lil-gui) |
+| [pool_hall](examples/pool_hall/main.c) | (trident demo scene, Phase 1 of the roadmap) | walkable greybox pool hall: click to enter, WASD / Shift / Space, Esc for the menu; the pixel test compares the title fly-through with a three.js rebuild (`tests/web/three_pool_hall.html`) |
 | [gpgpu_birds](examples/gpgpu_birds/main.c) | [webgl_gpgpu_birds](https://threejs.org/examples/#webgl_gpgpu_birds) | pointer scares the flock; Q/A separation, W/S alignment, E/D cohesion (the original uses lil-gui) |
 
 Assets live in `assets/` at the same paths as in three.js's `examples/` folder, and each example

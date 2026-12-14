@@ -93,4 +93,11 @@ bool tri__app_running(void);
 double tri__now_ms(void);                       /* monotonic milliseconds */
 void tri__app_show_stats(float fps, float ms);  /* desktop: shown in the window title */
 
+
+/* overlay UI (tri_ui.c) */
+void tri__ui_on_event(const TriEvent* ev);
+bool tri__ui_pending(void);
+void tri__ui_render(int colorFormat, int depthFormat, int sampleCount, int width, int height);
+void tri__ui_end_frame(void);
+
 #endif

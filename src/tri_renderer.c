@@ -2160,6 +2160,13 @@ static void tri__renderer_frame(double timeMs) {
         /* nothing rendered to the screen this frame: still present a cleared frame */
         tri__begin_pass(in, NULL, true, in->clearColor, in->clearAlpha);
     }
+    if (tri__ui_pending()) {
+        /* the overlay UI goes over everything the frame drew */
+        if (in->openPass != 1) tri__begin_pass_ex(in, NULL, false, false, in->clearColor, in->clearAlpha);
+        tri__ui_render(in->pass.colorFormat, in->pass.depthFormat, in->pass.sampleCount, in->pass.width, in->pass.height);
+    } else {
+        tri__ui_end_frame();
+    }
     tri__end_pass(in);
     sg_commit();
     in->info.frame++;

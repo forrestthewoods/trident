@@ -1123,6 +1123,9 @@ void  tri_window_add_resize_listener(TriEventCallback callback, void* user);
 /* performance.now(): milliseconds since the app started (the fixed test clock when
    TRI_FIXED_TIMESTEP_MS / ?fixedStep is set). */
 double tri_performance_now(void);
+/* new URLSearchParams(location.search).get(name): the page's query string on the web, the
+   environment variable TRI_URL_<name> on desktop. NULL when absent. */
+const char* tri_url_search_param(const char* name);
 /* Quit the app (desktop). */
 void  tri_window_close(void);
 
@@ -1161,6 +1164,33 @@ bool tri_document_pointer_locked(void);
 bool tri_keyboard_is_down(int keyCode);
 /* domElement.addEventListener(...) for all pointer, wheel and key events. */
 void tri_window_add_event_listener(TriInputCallback callback, void* user);
+
+/* ========================================================================== */
+/*  Overlay UI (trident-specific: three.js demos use HTML for menus and labels)   */
+/* ========================================================================== */
+
+/* Immediate mode: call these every frame from the animation loop; trident draws them over
+   the frame after everything else, in call order. Coordinates are CSS pixels from the
+   top-left corner (like DOM layout); colors are 0xRRGGBB plus an alpha. Widgets respond to the
+   left mouse button / touch while the pointer is not locked. Text uses an embedded font
+   (Space Grotesk, SIL OFL 1.1) as a signed-distance field, so any size stays sharp. */
+typedef enum TriUiAlign { TRI_UI_ALIGN_LEFT, TRI_UI_ALIGN_CENTER, TRI_UI_ALIGN_RIGHT } TriUiAlign;
+void  tri_ui_rect(float x, float y, float width, float height, float radius, uint32_t rgb, float alpha);
+/* y is the top of the line box (tri_ui_line_height(size) tall) */
+void  tri_ui_text(float x, float y, float size, uint32_t rgb, float alpha, const char* text);
+void  tri_ui_text_aligned(float x, float y, float width, float size, TriUiAlign align, uint32_t rgb, float alpha,
+                          const char* text);
+float tri_ui_text_width(float size, const char* text);
+float tri_ui_line_height(float size);
+/* true on the frame a click (press and release inside) completes */
+bool  tri_ui_button(const char* label, float x, float y, float width, float height);
+/* flips *value on click; returns true when it changed */
+bool  tri_ui_toggle(const char* label, bool* value, float x, float y, float width, float height);
+/* drag to set *value in [min, max]; returns true when it changed */
+bool  tri_ui_slider(const char* label, float* value, float min, float max, float x, float y, float width, float height);
+bool  tri_ui_hovered(float x, float y, float width, float height);
+/* whether the pointer is over (or pressing) a widget: skip your own click handling then */
+bool  tri_ui_wants_pointer(void);
 
 /* ========================================================================== */
 /*  Addons: OrbitControls, Timer, GLTFLoader, ShadowMapViewer, PMREMGenerator, Stats                                              */

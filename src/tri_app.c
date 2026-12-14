@@ -63,6 +63,12 @@ EM_JS(double, tri__js_query_number, (const char* name), {
     return v === null ? 0 : Number(v);
 });
 EM_JS(void, tri__js_mark_stopped, (void), { window.triStopped = true; });
+EM_JS(int, tri__js_query_string, (const char* name, char* out, int outSize), {
+    var v = new URLSearchParams(window.location.search).get(UTF8ToString(name));
+    if (v === null) return 0;
+    stringToUTF8(v, out, outSize);
+    return 1;
+});
 #endif
 
 bool tri__app_running(void) { return tri__app.running; }
@@ -71,6 +77,24 @@ double tri__now_ms(void) {
     static bool setup = false;
     if (!setup) { stm_setup(); setup = true; }
     return stm_ms(stm_now());
+}
+
+const char* tri_url_search_param(const char* name) {
+    static char values[8][256];
+    static int slot;
+    if (!name || !name[0]) return NULL;
+    char* out = values[slot];
+    slot = (slot + 1) % 8;
+#if defined(__EMSCRIPTEN__)
+    return tri__js_query_string(name, out, (int)sizeof(values[0])) ? out : NULL;
+#else
+    char env[128];
+    snprintf(env, sizeof(env), "TRI_URL_%s", name);
+    const char* v = getenv(env);
+    if (!v) return NULL;
+    snprintf(out, sizeof(values[0]), "%s", v);
+    return out;
+#endif
 }
 
 double tri_performance_now(void) {
@@ -115,6 +139,7 @@ static void tri__app_init_cb(void) {
         .environment = sglue_environment(),
         .logger.func = slog_func,
         /* cube render targets with mipmaps use one attachment view per face and level */
+        .buffer_pool_size = 8192,   /* one per geometry attribute and index; scenes have many meshes */
         .image_pool_size = 1024,
         .view_pool_size = 4096,
         .pipeline_pool_size = 512,
@@ -162,6 +187,7 @@ static void tri__dispatch_input(TriEvent* ev, uint32_t modifiers) {
     ev->shiftKey = (modifiers & SAPP_MODIFIER_SHIFT) != 0;
     ev->altKey = (modifiers & SAPP_MODIFIER_ALT) != 0;
     ev->metaKey = (modifiers & SAPP_MODIFIER_SUPER) != 0;
+    tri__ui_on_event(ev);
     for (int i = 0; i < tri__app.inputListenerCount; i++)
         tri__app.inputListeners[i].cb(ev, tri__app.inputListeners[i].user);
 }
