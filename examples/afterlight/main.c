@@ -21,6 +21,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #define PI 3.14159265358979323846f
 #define GRAVITY 30.0f
@@ -208,6 +211,7 @@ static float outsideIrradiance[6][3];
 static float giScale = 0.6f;
 static float giTint[3] = { 0.65f, 1.0f, 1.7f };   /* the bake reads warm next to Afterlight's grade */
 static bool useVertexColors = true;
+static float roofShade = 0.45f;
 static const char* colorParam;   /* gi= URL knob, for checking the baked light against the sun */ /* the yard is outside the grid: one ambient cube for it */
 
 static bool load_probes(void) {
@@ -550,6 +554,9 @@ static bool load_scene(void) {
         unshuffle(blob + b->index, idx, b->indexCount, 4);
         for (uint32_t i = 1; i < b->indexCount; i++) idx[i] += idx[i - 1];
 
+        /* the roof's underside: Afterlight shows it as dark, weathered boards; with our probe light
+           its pale ceiling texture glowed green-white, so it is toned down (knob roof=, 1 = as stored) */
+        bool roofBatch = !strcmp(pm->name, "ceiling") || !strcmp(pm->name, "paneRoof") || !strcmp(pm->name, "roofLeach");
         float* pos = (float*)malloc(n * 12);
         float* uv = (float*)malloc(n * 8);
         uint16_t* irr = (uint16_t*)malloc(n * 8);
@@ -566,6 +573,8 @@ static bool load_scene(void) {
             float contact = col[i * 4 + 3] / 255.0f;
             for (int c = 0; c < 3; c++) { float t = col[i * 4 + c] / 255.0f; col[i * 4 + c] = (uint8_t)(t * t * 255.0f + 0.5f); }
             col[i * 4 + 3] = 255;
+            if (roofBatch)
+                for (int c = 0; c < 3; c++) col[i * 4 + c] = (uint8_t)(col[i * 4 + c] * roofShade + 0.5f);
             float e[3] = { 0, 0, 0 };
             float occlusion = (1.0f - 0.45f * contact) * giScale;
             if (usePerPixelGI && in_probe_grid(&pos[i * 3], nn)) {
@@ -969,7 +978,7 @@ static void build_post(void) {
     post_set_vec3("wetMax0", tri_vec3(5.5f, 0.12f, 17.5f));
     tri_shader_material_set_vec4(postMaterial, "wetMin1", tri_vec4(-11.5f, -2.95f, -12.5f, 0.9f * wetK));
     post_set_vec3("wetMax1", tri_vec3(-1.5f, -0.3f, 12.5f));
-    float knob[12] = { 0.0016f, 30.0f, 0.10f, 0.006f, 0.55f, 0.012f, 0.035f, 1.0f, 1.0f, 0.4f, 1.1f, 1.0f };
+    float knob[12] = { 0.0016f, 30.0f, 0.04f, 0.006f, 0.85f, 0.012f, 0.035f, 1.0f, 0.45f, 0.4f, 1.1f, 1.0f };
     const char* names[12] = { "density", "maxDistance", "distortion", "fringe", "vignette", "flare", "grain", "shafts", "reflections",
                               "contrast", "saturation", "frame" };
     for (int i = 0; i < 12; i++) {
@@ -1136,8 +1145,66 @@ static void draw_bench(void) {
     tri_ui_text(18, 14, size, 0xffffff, 1, text);
 }
 
+/* -------------------------------------------------------------------------- */
+/* Frame-time readout (top right): frame interval, GPU time and CPU time        */
+/* -------------------------------------------------------------------------- */
+/* The frame interval is capped by the display (16.7 ms at 60 Hz); the GPU time is what one
+   frame actually costs, measured with WebGL's EXT_disjoint_timer_query_webgl2 where the browser
+   offers it (desktop Chrome / Edge; not Safari). CPU time is this function's own work. */
+#ifdef __EMSCRIPTEN__
+EM_JS(void, al_gpu_begin, (void), {
+    var gl = GL.currentContext && GL.currentContext.GLctx;
+    if (!gl) return;
+    var s = Module.alGpu;
+    if (!s) s = Module.alGpu = { ext: gl.getExtension('EXT_disjoint_timer_query_webgl2'), pending: [], ms: -1, active: null };
+    if (!s.ext || s.active || s.pending.length > 4) return;
+    s.active = gl.createQuery();
+    gl.beginQuery(s.ext.TIME_ELAPSED_EXT, s.active);
+});
+EM_JS(double, al_gpu_end, (void), {
+    var gl = GL.currentContext && GL.currentContext.GLctx, s = Module.alGpu;
+    if (!gl || !s || !s.ext) return -1;
+    if (s.active) { gl.endQuery(s.ext.TIME_ELAPSED_EXT); s.pending.push(s.active); s.active = null; }
+    while (s.pending.length && gl.getQueryParameter(s.pending[0], gl.QUERY_RESULT_AVAILABLE)) {
+        var q = s.pending.shift();
+        if (!gl.getParameter(s.ext.GPU_DISJOINT_EXT)) s.ms = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
+        gl.deleteQuery(q);
+    }
+    return s.ms;
+});
+static double al_now_ms(void) { return emscripten_get_now(); }
+#else
+static void al_gpu_begin(void) {}
+static double al_gpu_end(void) { return -1; }
+static double al_now_ms(void) { return 0; }   /* native: frame interval only */
+#endif
+
+static struct { double sumFrame, sumGpu, sumCpu; int n, nGpu; double shownAt; char text[96]; } perf;
+
+static void perf_add(double frameMs, double gpuMs, double cpuMs, double time) {
+    perf.sumFrame += frameMs; perf.sumCpu += cpuMs; perf.n++;
+    if (gpuMs >= 0) { perf.sumGpu += gpuMs; perf.nGpu++; }
+    if (time - perf.shownAt < 500 || perf.n == 0) return;
+    double f = perf.sumFrame / perf.n, c = perf.sumCpu / perf.n;
+    if (perf.nGpu) snprintf(perf.text, sizeof(perf.text), "GPU %.1f ms   frame %.1f ms (%.0f fps)   CPU %.1f ms", perf.sumGpu / perf.nGpu, f, 1000.0 / f, c);
+    else snprintf(perf.text, sizeof(perf.text), "frame %.1f ms (%.0f fps)   CPU %.1f ms   (no GPU timer here)", f, 1000.0 / f, c);
+    perf.sumFrame = perf.sumGpu = perf.sumCpu = 0; perf.n = perf.nGpu = 0;
+    perf.shownAt = time;
+}
+
+static void draw_perf(void) {
+    if (!perf.text[0]) return;
+    float W = (float)tri_window_inner_width();
+    float size = fminf(14.0f, W / 34.0f), tw = tri_ui_text_width(size, perf.text);
+    tri_ui_rect(W - tw - 28, 8, tw + 20, size * 1.6f + 10, 8, 0x000000, 0.55f);
+    tri_ui_text(W - tw - 18, 13, size, 0xffffff, 0.9f, perf.text);
+}
+
 static void animate(double time, void* user) {
     (void)user;
+    static double lastTime = -1;
+    double cpuStart = al_now_ms();
+    al_gpu_begin();
     if (bench) bench_frame(time);
     tri_timer_update(&timer, time);
     float delta = fminf(0.05f, tri_timer_get_delta(&timer));
@@ -1156,6 +1223,10 @@ static void animate(double time, void* user) {
     else tri_renderer_render(renderer, scene, camera);
     if (showUi && !bench) draw_ui();
     if (bench) draw_bench();
+    if (showUi) draw_perf();
+    double gpuMs = al_gpu_end();
+    if (lastTime >= 0) perf_add(time - lastTime, gpuMs, al_now_ms() - cpuStart, time);
+    lastTime = time;
 }
 
 int main(void) {
@@ -1193,6 +1264,8 @@ int main(void) {
     const char* gtParam = tri_url_search_param("gt");
     if (gtParam) sscanf(gtParam, "%f,%f,%f", &giTint[0], &giTint[1], &giTint[2]);
     colorParam = tri_url_search_param("color");
+    const char* roofParam = tri_url_search_param("roof");
+    if (roofParam) roofShade = (float)atof(roofParam);
     const char* vcParam = tri_url_search_param("vc");
     if (vcParam) useVertexColors = atoi(vcParam) != 0;
     const char* pgParam = tri_url_search_param("pgrid");   /* pgrid=0: per-vertex GI only */
