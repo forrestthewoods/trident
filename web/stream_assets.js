@@ -17,27 +17,38 @@
     document.body.appendChild(overlay);
     var total = 0, done = 0;
     function show() { overlay.textContent = 'Loading ' + (total ? Math.round(100 * done / total) : 0) + '%'; }
-    function read(response) {
+    // Reads a body into one array. With the size known up front the chunks go straight into
+    // it, so a 100 MB file never exists twice (phones have little memory to spare).
+    function read(response, expected) {
       var reader = response.body.getReader(), chunks = [], size = 0;
+      var out = expected > 0 ? new Uint8Array(expected) : null;
       function pump() {
         return reader.read().then(function (r) {
           if (r.done) {
-            var out = new Uint8Array(size), at = 0;
+            if (out && size === out.length) return out;
+            if (out) return out.slice(0, size);
+            out = new Uint8Array(size);
+            var at = 0;
             chunks.forEach(function (c) { out.set(c, at); at += c.length; });
             return out;
           }
-          chunks.push(r.value); size += r.value.length;
+          if (out && size + r.value.length <= out.length) out.set(r.value, size);
+          else {
+            if (out) { chunks = [out.subarray(0, size)]; out = null; }
+            chunks.push(r.value);
+          }
+          size += r.value.length;
           return pump();
         });
       }
       return pump();
     }
     function looksLikeHtml(b) { return b.length > 0 && b[0] === 0x3c; } // '<': a server's fallback page
-    function fetchBytes(url) {
+    function fetchBytes(url, expected) {
       return fetch(url).then(function (r) {
         if (!r.ok) return null;
         var counted = new TransformStream({ transform: function (chunk, c) { done += chunk.length; show(); c.enqueue(chunk); } });
-        return read(new Response(r.body.pipeThrough(counted)));
+        return read(new Response(r.body.pipeThrough(counted)), expected);
       }).then(function (b) { return b && !looksLikeHtml(b) ? b : null; }, function () { return null; });
     }
     function fetchParts(url) {
@@ -66,11 +77,15 @@
     function inflate(bytes) {
       // a server may already have undone the gzip (Content-Encoding): check the magic number
       if (!(bytes[0] === 0x1f && bytes[1] === 0x8b)) return Promise.resolve(bytes);
-      return read(new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))));
+      // the gzip trailer's last four bytes give the inflated size (mod 4 GB)
+      var n = bytes.length, isize = (bytes[n - 4] | (bytes[n - 3] << 8) | (bytes[n - 2] << 16) | (bytes[n - 1] << 24)) >>> 0;
+      var stream = new Blob([bytes]).stream();
+      bytes = null;   // the Blob holds the compressed bytes now
+      return read(new Response(stream.pipeThrough(new DecompressionStream('gzip'))), isize);
     }
     function fetchOne(entry) {
       var url = entry[0], path = url.replace(/\.gz$/, '');
-      return fetchBytes(url).then(function (b) {
+      return fetchBytes(url, entry[1]).then(function (b) {
         return b || fetchParts(url);
       }).then(function (b) {
         if (!b) throw new Error(url + ' not found');
@@ -78,7 +93,7 @@
       }).then(function (bytes) {
         var dir = path.substring(0, path.lastIndexOf('/'));
         if (dir) FS.mkdirTree(dir);
-        FS.writeFile(path, bytes);
+        FS.writeFile(path, bytes, { canOwn: true });   // the file system keeps this array, no copy
       });
     }
     list.forEach(function (e) { total += e[1] || 0; });

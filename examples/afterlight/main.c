@@ -442,6 +442,41 @@ static TriTexture* glass_texture(TriTexture* mask, bool broken) {
     return t;
 }
 
+/* Phones: Afterlight's textures decode to about 900 MB with mipmaps, past what iOS Safari lets
+   one tab use, so narrow screens cap them at 512 px, about 50 MB (texmax= knob; 0 = full size). */
+static int textureMaxSize = 0;
+static void shrink_texture(TriTexture* t, int maxSize) {
+    if (maxSize <= 0 || t->type != TRI_UNSIGNED_BYTE_TYPE || t->isData3DTexture) return;
+    while (t->image.width > maxSize || t->image.height > maxSize) {
+        int w = t->image.width, h = t->image.height;
+        int nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+        const uint8_t* src = (const uint8_t*)t->image.data;
+        uint8_t* dst = (uint8_t*)malloc((size_t)nw * nh * 4);
+        for (int y = 0; y < nh; y++)
+            for (int x = 0; x < nw; x++)
+                for (int c = 0; c < 4; c++) {
+                    int x0 = x * 2 < w ? x * 2 : w - 1, x1 = x * 2 + 1 < w ? x * 2 + 1 : w - 1;
+                    int y0 = y * 2 < h ? y * 2 : h - 1, y1 = y * 2 + 1 < h ? y * 2 + 1 : h - 1;
+                    int sum = src[((size_t)y0 * w + x0) * 4 + c] + src[((size_t)y0 * w + x1) * 4 + c] +
+                              src[((size_t)y1 * w + x0) * 4 + c] + src[((size_t)y1 * w + x1) * 4 + c];
+                    dst[((size_t)y * nw + x) * 4 + c] = (uint8_t)((sum + 2) / 4);
+                }
+        free(t->image.data);
+        t->image.data = dst;
+        t->image.width = nw;
+        t->image.height = nh;
+    }
+}
+
+/* Once a texture is on the GPU its pixels are not needed in memory any more (three.js users
+   drop texture.image in onUpdate for the same reason). trident's images are malloc'd. */
+static void release_uploaded_texture(TriTexture* t) {
+    if (t && t->image.data && t->_gpuImage && t->_gpuVersion == t->version && !t->needsUpdate) {
+        free(t->image.data);
+        t->image.data = NULL;
+    }
+}
+
 static TriTexture* get_texture(const char* path, bool color) {
     if (!path[0]) return NULL;
     for (int i = 0; i < textureCount; i++)
@@ -449,6 +484,7 @@ static TriTexture* get_texture(const char* path, bool color) {
     char full[128];
     snprintf(full, sizeof(full), "afterlight%s", path);
     TriTexture* t = tri_texture_loader_load(full);
+    if (t) shrink_texture(t, textureMaxSize);
     if (t && strncmp(path, "/surface/glass", 14) == 0) t = glass_texture(t, strstr(path, "break") != NULL);
     if (t) {
         t->wrapS = t->wrapT = TRI_REPEAT_WRAPPING;
@@ -494,23 +530,51 @@ static TriBufferGeometry** batchGeometries;
 static PackBatch* batchInfo;
 static int batchCount;
 
+/* scene.bin is about 100 MB. Phones cannot afford it in memory next to the meshes built from
+   it, so the web build reads it from the in-memory file system a piece at a time; native
+   builds load it whole. */
+typedef struct SceneFile { uint8_t* data; FILE* file; size_t base; } SceneFile;
+
+static bool scene_read(SceneFile* sf, size_t offset, void* dst, size_t bytes) {
+    if (sf->data) { memcpy(dst, sf->data + sf->base + offset, bytes); return true; }
+    return fseek(sf->file, (long)(sf->base + offset), SEEK_SET) == 0 && fread(dst, 1, bytes, sf->file) == bytes;
+}
+
+/* unshuffle() straight from the file: count elements of width bytes, stored plane by plane */
+static void scene_unshuffle(SceneFile* sf, size_t offset, void* dst, size_t count, int width) {
+    uint8_t* tmp = (uint8_t*)malloc(count * (size_t)width);
+    if (!scene_read(sf, offset, tmp, count * (size_t)width)) memset(tmp, 0, count * (size_t)width);
+    unshuffle(tmp, dst, count, width);
+    free(tmp);
+}
+
 static bool load_scene(void) {
+    SceneFile sf = { 0 };
+    uint8_t head[16];
+#ifdef __EMSCRIPTEN__
+    sf.file = fopen("afterlight/scene.bin", "rb");
+    if (!sf.file || fread(head, 1, 16, sf.file) != 16) { if (sf.file) fclose(sf.file); return false; }
+#else
     size_t size = 0;
-    uint8_t* data = (uint8_t*)tri_file_loader_load("afterlight/scene.bin", &size);
-    if (!data || size < 16 || memcmp(data, "TSP2", 4) != 0) { tri_file_free(data); return false; }
+    sf.data = (uint8_t*)tri_file_loader_load("afterlight/scene.bin", &size);
+    if (!sf.data || size < 16) { tri_file_free(sf.data); return false; }
+    memcpy(head, sf.data, 16);
+#endif
+    if (memcmp(head, "TSP2", 4) != 0) { tri_file_free(sf.data); if (sf.file) fclose(sf.file); return false; }
     uint32_t counts[3];
-    memcpy(counts, data + 4, sizeof(counts));
-    const PackMaterial* mats = (const PackMaterial*)(data + 16);
+    memcpy(counts, head + 4, sizeof(counts));
+    PackMaterial* mats = (PackMaterial*)malloc(sizeof(PackMaterial) * (counts[0] ? counts[0] : 1));
+    scene_read(&sf, 16, mats, counts[0] * sizeof(PackMaterial));
     batchCount = (int)counts[1];
     batchInfo = (PackBatch*)malloc(sizeof(PackBatch) * batchCount);
-    memcpy(batchInfo, data + 16 + counts[0] * sizeof(PackMaterial), sizeof(PackBatch) * batchCount);
+    scene_read(&sf, 16 + counts[0] * sizeof(PackMaterial), batchInfo, sizeof(PackBatch) * batchCount);
     blockerCount = (int)counts[2];
     blockers = (PackBlocker*)malloc(sizeof(PackBlocker) * (blockerCount ? blockerCount : 1));
     size_t headBytes = 16 + counts[0] * sizeof(PackMaterial) + counts[1] * sizeof(PackBatch);
-    memcpy(blockers, data + headBytes, sizeof(PackBlocker) * blockerCount);
+    scene_read(&sf, headBytes, blockers, sizeof(PackBlocker) * blockerCount);
     headBytes += sizeof(PackBlocker) * blockerCount;
     headBytes = (headBytes + 3) & ~(size_t)3;
-    const uint8_t* blob = data + headBytes;
+    sf.base = headBytes;   /* batch offsets count from the blob */
 
     /* one material per (material, wetness). With the final pass on, glossy and wet materials
        tell it how much they mirror through their alpha (NoBlending keeps the alpha as written):
@@ -543,15 +607,15 @@ static bool load_scene(void) {
         if (pm->map[0] && !materials[mi]->map) continue;
         size_t n = b->vertexCount;
         int16_t* qpos = (int16_t*)malloc(n * 6);
-        unshuffle(blob + b->position, qpos, n * 3, 2);
+        scene_unshuffle(&sf, b->position, qpos, n * 3, 2);
         int8_t* nrm = (int8_t*)malloc(n * 4);
-        unshuffle(blob + b->normal, nrm, n * 4, 1);
+        scene_unshuffle(&sf, b->normal, nrm, n * 4, 1);
         int16_t* quv = (int16_t*)malloc(n * 4);
-        unshuffle(blob + b->uv, quv, n * 2, 2);
+        scene_unshuffle(&sf, b->uv, quv, n * 2, 2);
         uint8_t* col = (uint8_t*)malloc(n * 4);
-        unshuffle(blob + b->color, col, n * 4, 1);
+        scene_unshuffle(&sf, b->color, col, n * 4, 1);
         uint32_t* idx = (uint32_t*)malloc(b->indexCount * 4);
-        unshuffle(blob + b->index, idx, b->indexCount, 4);
+        scene_unshuffle(&sf, b->index, idx, b->indexCount, 4);
         for (uint32_t i = 1; i < b->indexCount; i++) idx[i] += idx[i - 1];
 
         /* the roof's underside: Afterlight shows it as dark, weathered boards; with our probe light
@@ -603,7 +667,9 @@ static bool load_scene(void) {
         free(qpos); free(nrm); free(quv); free(col); free(idx); free(pos); free(uv); free(irr);
     }
     free(materials);
-    tri_file_free(data);
+    free(mats);
+    tri_file_free(sf.data);
+    if (sf.file) fclose(sf.file);
 #ifdef __EMSCRIPTEN__
     /* the web build streamed these into memory; the meshes have their own copies now */
     remove("afterlight/scene.bin");
@@ -1229,6 +1295,12 @@ static void animate(double time, void* user) {
     if (showUi && !bench) draw_ui();
     if (bench) draw_bench();
     if (showUi) draw_perf();
+    static int framesDrawn = 0;
+    if (++framesDrawn % 60 == 3)   /* textures first seen later are uploaded later */
+    {
+        for (int i = 0; i < textureCount; i++) release_uploaded_texture(textureCache[i].texture);
+        if (probeGrid) release_uploaded_texture(probeGrid->texture);
+    }
     double gpuMs = al_gpu_end();
     TriRenderInfo ri = tri_renderer_info(renderer);
     perf.calls = ri.calls; perf.triangles = ri.triangles;
@@ -1271,6 +1343,9 @@ int main(void) {
     const char* gtParam = tri_url_search_param("gt");
     if (gtParam) sscanf(gtParam, "%f,%f,%f", &giTint[0], &giTint[1], &giTint[2]);
     colorParam = tri_url_search_param("color");
+    if (tri_window_inner_width() < 900) textureMaxSize = 512;
+    const char* texParam = tri_url_search_param("texmax");
+    if (texParam) textureMaxSize = atoi(texParam);
     const char* roofParam = tri_url_search_param("roof");
     if (roofParam) roofShade = (float)atof(roofParam);
     const char* vcParam = tri_url_search_param("vc");
@@ -1287,6 +1362,8 @@ int main(void) {
         contentMissing = true;
         fprintf(stderr, "afterlight: content missing, see tools/afterlight/\n");
     }
+    /* the meshes carry their light now; the decoded probes are only needed while building them */
+    free(probes); probes = NULL;
     build_lights();
     const char* sunParam = tri_url_search_param("sun");
     if (sunParam) { sunStrength = (float)atof(sunParam); sun->intensity = SUN_INTENSITY * sunStrength; }
