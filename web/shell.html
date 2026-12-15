@@ -12,6 +12,15 @@
 <body>
 <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
 <script>
+  // Inside a frame (an embedded demo), a click must also move keyboard focus into the frame,
+  // or WASD keeps going to the host page while the mouse already steers.
+  (function (c) {
+    function grab() { window.focus(); c.focus({ preventScroll: true }); }
+    c.addEventListener('pointerdown', grab);
+    c.addEventListener('mousedown', grab);
+    c.addEventListener('touchstart', grab, { passive: true });
+    window.addEventListener('load', grab);
+  })(document.getElementById('canvas'));
   var Module = {
     canvas: document.getElementById('canvas'),
     print: function (text) { console.log(text); },

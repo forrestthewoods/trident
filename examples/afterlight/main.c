@@ -136,6 +136,7 @@ static void look_by(float dx, float dy) {
 }
 
 static void reset_player(void);
+static void enter_playing(void);
 
 static bool touch_event(const TriEvent* e) {
     if (e->pointerId <= 0) return false;   /* the mouse */
@@ -787,7 +788,7 @@ static void draw_ui(void) {
         resumeHovered = tri_ui_hovered(px + 16, y, rw, 48);
         if (tri_ui_button("Resume", px + 16, y, rw, 48)) {
             if (touch.active) mode = MODE_PLAYING;
-            else tri_pointer_lock_controls_lock(controls);
+            else enter_playing();
         }
         y += 60;
         if (tri_ui_button("Back to title", px + 16, y, rw, 40)) {
@@ -814,6 +815,17 @@ static void on_lock(TriPointerLockControls* c, void* user) {
     mode = MODE_PLAYING;
 }
 
+/* Desktop: a click enters the hall right away; pointer lock is asked for but not required.
+   Where the browser refuses it (a sandboxed frame, a denied permission), WASD still moves and
+   dragging with the left button looks around; Esc opens the menu. */
+static bool dragLook;
+static float dragX, dragY;
+static void enter_playing(void) {
+    if (mode == MODE_TITLE) reset_player();
+    mode = MODE_PLAYING;
+    tri_pointer_lock_controls_lock(controls);
+}
+
 static void on_unlock(TriPointerLockControls* c, void* user) {
     (void)c; (void)user;
     if (mode == MODE_PLAYING) mode = MODE_PAUSED;
@@ -824,12 +836,29 @@ static void on_event(const TriEvent* e, void* user) {
     (void)user;
     if (touch_event(e)) return;
     switch (e->type) {
-    case TRI_EVENT_KEY_DOWN: set_key(e->code, true); break;
+    case TRI_EVENT_KEY_DOWN:
+        set_key(e->code, true);
+        if (e->code && !strcmp(e->code, "Escape") && mode == MODE_PLAYING && !controls->isLocked) {
+            mode = MODE_PAUSED;
+            keyCount = 0;
+        }
+        break;
     case TRI_EVENT_KEY_UP: set_key(e->code, false); break;
     case TRI_EVENT_POINTER_DOWN:
         if (e->pointerId > 0) break;   /* touches never ask for pointer lock */
-        if (!controls->isLocked && e->button == 0 && (mode == MODE_TITLE || resumeHovered || !tri_ui_wants_pointer()))
-            tri_pointer_lock_controls_lock(controls);
+        if (!controls->isLocked && e->button == 0 && (mode == MODE_TITLE || resumeHovered || !tri_ui_wants_pointer())) {
+            if (mode == MODE_PAUSED && !resumeHovered) break;   /* clicks on the menu backdrop do nothing */
+            enter_playing();
+            dragLook = true; dragX = e->clientX; dragY = e->clientY;
+        }
+        break;
+    case TRI_EVENT_POINTER_MOVE:
+        if (e->pointerId > 0 || !dragLook) break;
+        if (!controls->isLocked && (e->buttons & 1) && mode == MODE_PLAYING) look_by(e->clientX - dragX, e->clientY - dragY);
+        dragX = e->clientX; dragY = e->clientY;
+        break;
+    case TRI_EVENT_POINTER_UP:
+        if (e->pointerId == 0) dragLook = false;
         break;
     default: break;
     }
