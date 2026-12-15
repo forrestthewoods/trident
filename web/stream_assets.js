@@ -4,8 +4,7 @@
 // assets/, served next to the page. A url ending in .gz is inflated in the browser
 // (DecompressionStream) and stored without the .gz, so the C code opens the plain file as usual.
 // Hosts that only serve text and media types can carry a binary file as base64 text parts
-// (<url>.b64-0.txt, <url>.b64-1.txt, ...) or as PNG parts (<url>.png-0.png, ..., see web/png_parts.js,
-// when the page defines triPngParts): when <url> itself is missing, the parts are tried.
+// (<url>.b64-0.txt, <url>.b64-1.txt, ...): when <url> itself is missing, the parts are tried.
 (function () {
   var list = Module.triStreamAssets;
   if (!list || !list.length) return;
@@ -72,9 +71,7 @@
     function fetchOne(entry) {
       var url = entry[0], path = url.replace(/\.gz$/, '');
       return fetchBytes(url).then(function (b) {
-        if (b) return b;
-        if (typeof triPngParts !== 'function') return fetchParts(url);
-        return triPngParts(url, function (n) { done += n; show(); }).then(function (p) { return p || fetchParts(url); });
+        return b || fetchParts(url);
       }).then(function (b) {
         if (!b) throw new Error(url + ' not found');
         return url !== path ? inflate(b) : b;
