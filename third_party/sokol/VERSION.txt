@@ -1,0 +1,1 @@
+Vendored from https://github.com/floooh/sokol at commit 6658226af31cb10cc5857b188a10925a30409350 (2026-12-13).

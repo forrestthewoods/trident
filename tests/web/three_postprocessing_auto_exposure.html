@@ -1,0 +1,175 @@
+<!doctype html>
+<!-- Reference: examples/postprocessing_auto_exposure with the real three.js. The AutoExposurePass
+     here is the same algorithm and GLSL as trident's (src/shaders/materials/auto_exposure.glsl),
+     written as a three.js Pass, so the renderer's HDR effect chain is compared end to end. -->
+<html><head><meta charset="utf-8"><title>three.js reference: postprocessing_auto_exposure</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}</style></head>
+<body>
+<script type="importmap">{ "imports": { "three": "./three/three.module.js", "three/addons/": "./jsm/" } }</script>
+<script type="module">
+import * as THREE from 'three';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+const qs = new URLSearchParams(location.search);
+const fixedStep = Number(qs.get('fixedStep') || 0), stopFrame = Number(qs.get('stopFrame') || 0);
+let frame = 0;
+
+const VS = `varying vec2 vUv;
+void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 ); }`;
+const FS = {
+  luminance: `
+uniform sampler2D tDiffuse;
+uniform float centerWeight;
+varying vec2 vUv;
+void main() {
+    vec2 footprint = fwidth( vUv );
+    float sum = 0.0;
+    for ( int y = 0; y < 4; y ++ ) {
+        for ( int x = 0; x < 4; x ++ ) {
+            vec2 o = ( vec2( float( x ), float( y ) ) - 1.5 ) * 0.25 * footprint;
+            vec3 c = texture2D( tDiffuse, vUv + o ).rgb;
+            float l = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
+            sum += log2( max( l, 1e-5 ) );
+        }
+    }
+    vec2 d = ( vUv - 0.5 ) * 2.0;
+    float w = mix( 1.0, max( 0.0, 1.0 - dot( d, d ) * 0.5 ), centerWeight );
+    gl_FragColor = vec4( sum / 16.0 * w, w, 0.0, 1.0 );
+}
+`,
+  downsample: `
+uniform sampler2D tDiffuse;
+uniform vec2 texelSize;
+varying vec2 vUv;
+void main() {
+    vec4 s = texture2D( tDiffuse, vUv + vec2( - 1.0, - 1.0 ) * texelSize );
+    s += texture2D( tDiffuse, vUv + vec2( 1.0, - 1.0 ) * texelSize );
+    s += texture2D( tDiffuse, vUv + vec2( - 1.0, 1.0 ) * texelSize );
+    s += texture2D( tDiffuse, vUv + vec2( 1.0, 1.0 ) * texelSize );
+    gl_FragColor = s * 0.25;
+}
+`,
+  adapt: `
+uniform sampler2D tAverage;
+uniform sampler2D tPrevious;
+uniform float deltaTime;
+uniform float speedUp;
+uniform float speedDown;
+uniform float minLogLuminance;
+uniform float maxLogLuminance;
+uniform float reset;
+varying vec2 vUv;
+void main() {
+    vec4 avg = texture2D( tAverage, vec2( 0.5 ) );
+    float target = clamp( avg.r / max( avg.g, 1e-6 ), minLogLuminance, maxLogLuminance );
+    float previous = texture2D( tPrevious, vec2( 0.5 ) ).r;
+    float speed = target > previous ? speedUp : speedDown;
+    float adapted = reset > 0.5 ? target : previous + ( target - previous ) * ( 1.0 - exp( - deltaTime * speed ) );
+    gl_FragColor = vec4( adapted, target, 0.0, 1.0 );
+}
+`,
+  apply: `
+uniform sampler2D tDiffuse;
+uniform sampler2D tAdapted;
+uniform float key;
+uniform float compensation;
+varying vec2 vUv;
+void main() {
+    float adapted = texture2D( tAdapted, vec2( 0.5 ) ).r;
+    float exposure = key * exp2( compensation - adapted );
+    vec4 c = texture2D( tDiffuse, vUv );
+    gl_FragColor = vec4( c.rgb * exposure, c.a );
+}
+`,
+};
+const SIZES = [ 128, 32, 8, 2, 1 ];
+
+class AutoExposurePass extends Pass {
+  constructor() {
+    super();
+    this.key = 0.18; this.compensation = 0; this.minLuminance = 0.01; this.maxLuminance = 64;
+    this.speedUp = 2.5; this.speedDown = 1.0; this.centerWeight = 0.5; this.reset = false;
+    const mat = ( fs, uniforms ) => new THREE.ShaderMaterial( { vertexShader: VS, fragmentShader: fs, uniforms, depthTest: false, depthWrite: false } );
+    this.luminance = mat( FS.luminance, { tDiffuse: { value: null }, centerWeight: { value: 0 } } );
+    this.downsample = mat( FS.downsample, { tDiffuse: { value: null }, texelSize: { value: new THREE.Vector2() } } );
+    this.adapt = mat( FS.adapt, { tAverage: { value: null }, tPrevious: { value: null }, deltaTime: { value: 0 }, speedUp: { value: 0 },
+      speedDown: { value: 0 }, minLogLuminance: { value: 0 }, maxLogLuminance: { value: 0 }, reset: { value: 0 } } );
+    this.apply = mat( FS.apply, { tDiffuse: { value: null }, tAdapted: { value: null }, key: { value: 0 }, compensation: { value: 0 } } );
+    this.quad = new FullScreenQuad( this.apply );
+    this.levels = SIZES.map( s => new THREE.WebGLRenderTarget( s, s, { type: THREE.HalfFloatType, depthBuffer: false } ) );
+    const f = { type: THREE.FloatType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter };
+    this.adapted = [ new THREE.WebGLRenderTarget( 1, 1, f ), new THREE.WebGLRenderTarget( 1, 1, f ) ];
+    this.current = 0; this.primed = false; this.lastTime = 0;
+  }
+  draw( renderer, m, target ) { this.quad.material = m; renderer.setRenderTarget( target ); this.quad.render( renderer ); }
+  render( renderer, writeBuffer, readBuffer, deltaTime ) {
+    const now = fixedStep ? frame * fixedStep : performance.now();
+    let dt = deltaTime > 0 ? deltaTime : ( this.primed ? Math.fround( ( now - this.lastTime ) / 1000 ) : 0 );
+    dt = Math.min( Math.max( dt, 0 ), 0.25 );
+    this.lastTime = now;
+    this.luminance.uniforms.tDiffuse.value = readBuffer.texture;
+    this.luminance.uniforms.centerWeight.value = this.centerWeight;
+    this.draw( renderer, this.luminance, this.levels[ 0 ] );
+    for ( let i = 1; i < SIZES.length; i ++ ) {
+      this.downsample.uniforms.tDiffuse.value = this.levels[ i - 1 ].texture;
+      this.downsample.uniforms.texelSize.value.set( 1 / SIZES[ i - 1 ], 1 / SIZES[ i - 1 ] );
+      this.draw( renderer, this.downsample, this.levels[ i ] );
+    }
+    const prev = this.current, next = 1 - prev, u = this.adapt.uniforms;
+    u.tAverage.value = this.levels[ SIZES.length - 1 ].texture;
+    u.tPrevious.value = this.adapted[ prev ].texture;
+    u.deltaTime.value = dt; u.speedUp.value = this.speedUp; u.speedDown.value = this.speedDown;
+    u.minLogLuminance.value = Math.log2( Math.max( this.minLuminance, 1e-6 ) );
+    u.maxLogLuminance.value = Math.log2( Math.max( this.maxLuminance, 1e-6 ) );
+    u.reset.value = ( ! this.primed || this.reset ) ? 1 : 0;
+    this.draw( renderer, this.adapt, this.adapted[ next ] );
+    this.current = next; this.primed = true; this.reset = false;
+    this.apply.uniforms.tDiffuse.value = readBuffer.texture;
+    this.apply.uniforms.tAdapted.value = this.adapted[ next ].texture;
+    this.apply.uniforms.key.value = this.key;
+    this.apply.uniforms.compensation.value = this.compensation;
+    this.draw( renderer, this.apply, this.renderToScreen ? null : writeBuffer );
+  }
+}
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color( 0x000000 );
+const camera = new THREE.PerspectiveCamera( 60, window.innerWidth / window.innerHeight, 0.1, 100 );
+camera.position.set( 0, 1.2, 0 );
+const renderer = new THREE.WebGLRenderer( { outputBufferType: THREE.HalfFloatType, preserveDrawingBuffer: true } );
+renderer.setSize( window.innerWidth, window.innerHeight );
+renderer.setAnimationLoop( animate );
+renderer.toneMapping = THREE.AgXToneMapping;
+document.body.appendChild( renderer.domElement );
+
+function box( w, h, d, color, x, y, z ) {
+  const b = new THREE.Mesh( new THREE.BoxGeometry( w, h, d, 1, 1, 1 ), new THREE.MeshStandardMaterial( { color, roughness: 0.9 } ) );
+  b.position.set( x, y, z ); scene.add( b ); return b;
+}
+scene.add( new THREE.AmbientLight( 0x404858, 0.15 ) );
+box( 12, 0.2, 12, 0x707070, 0, - 0.1, 0 );
+box( 0.2, 4, 12, 0x605850, - 6, 2, 0 );
+box( 0.2, 4, 12, 0x605850, 6, 2, 0 );
+box( 12, 4, 0.2, 0x504840, 0, 2, 6 );
+for ( let i = 0; i < 4; i ++ ) box( 0.8, 0.8 + i * 0.4, 0.8, 0x9a8a70, - 3 + i * 2, 0.4 + i * 0.2, 3.5 );
+const skyMat = new THREE.MeshBasicMaterial();
+skyMat.color.setRGB( 8, 7.2, 6 );
+const opening = new THREE.Mesh( new THREE.PlaneGeometry( 8, 3.5, 1, 1 ), skyMat );
+opening.position.set( 0, 1.9, - 6 );
+scene.add( opening );
+const bounce = new THREE.PointLight( 0xffe8c8, 40, 0, 2 );
+bounce.position.set( 0, 1.5, - 4.5 );
+scene.add( bounce );
+
+const autoExposure = new AutoExposurePass();
+renderer.setEffects( [ autoExposure ] );
+
+function animate( time ) {
+  if ( stopFrame && frame >= stopFrame ) return;
+  if ( fixedStep ) time = frame * fixedStep;
+  const t = Math.fround( time / 1000 );
+  camera.lookAt( 6 * Math.sin( t * 0.9 ), 1.2, - 6 * Math.cos( t * 0.9 ) );
+  renderer.render( scene, camera );
+  if ( ++ frame === stopFrame ) window.triStopped = true;
+}
+</script>
+</body></html>

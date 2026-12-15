@@ -1,0 +1,63 @@
+<!doctype html>
+<!-- Reference: examples/postprocessing_hdr written with the real three.js, for pixel comparison. -->
+<html><head><meta charset="utf-8"><title>three.js reference: postprocessing_hdr</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}</style></head>
+<body>
+<script type="importmap">{ "imports": { "three": "./three/three.module.js", "three/addons/": "./jsm/" } }</script>
+<script type="module">
+import * as THREE from 'three';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+const qs = new URLSearchParams(location.search);
+const fixedStep = Number(qs.get('fixedStep') || 0), stopFrame = Number(qs.get('stopFrame') || 0);
+let frame = 0;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color( 0x05070a );
+const camera = new THREE.PerspectiveCamera( 50, window.innerWidth / window.innerHeight, 0.1, 100 );
+camera.position.set( 0, 2.5, 8 );
+camera.lookAt( 0, 0.5, 0 );
+
+const renderer = new THREE.WebGLRenderer( { outputBufferType: THREE.HalfFloatType, preserveDrawingBuffer: true } );
+renderer.setSize( window.innerWidth, window.innerHeight );
+renderer.setAnimationLoop( animate );
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.2;
+document.body.appendChild( renderer.domElement );
+
+scene.add( new THREE.HemisphereLight( 0x8090a0, 0x202020, 0.6 ) );
+const sun = new THREE.DirectionalLight( 0xfff0dd, 6 );
+sun.position.set( - 3, 6, 2 );
+scene.add( sun );
+
+const floor = new THREE.Mesh( new THREE.PlaneGeometry( 20, 20, 1, 1 ), new THREE.MeshStandardMaterial( { color: 0x808890, roughness: 0.6 } ) );
+floor.rotation.x = - Math.PI / 2;
+floor.position.y = - 1;
+scene.add( floor );
+
+const knot = new THREE.Mesh( new THREE.TorusKnotGeometry( 0.8, 0.25, 128, 16, 2, 3 ),
+  new THREE.MeshStandardMaterial( { color: 0xc0a080, roughness: 0.3, metalness: 0.6 } ) );
+knot.position.y = 0.6;
+scene.add( knot );
+
+const colors = [ 0xff4020, 0x30ff60, 0x4060ff ], intensities = [ 4, 8, 16 ];
+const ball = new THREE.SphereGeometry( 0.35, 32, 16, 0, Math.PI * 2, 0, Math.PI );
+for ( let i = 0; i < 3; i ++ ) {
+  const m = new THREE.MeshStandardMaterial( { color: 0x000000, emissive: colors[ i ], emissiveIntensity: intensities[ i ] } );
+  const s = new THREE.Mesh( ball, m );
+  s.position.set( - 2.5 + i * 2.5, - 0.4, 1.8 );
+  scene.add( s );
+}
+
+const bloomPass = new UnrealBloomPass( new THREE.Vector2( window.innerWidth, window.innerHeight ), 0.6, 0.3, 1.0 );
+renderer.setEffects( [ bloomPass ] );
+
+function animate( time ) {
+  if ( stopFrame && frame >= stopFrame ) return;
+  if ( fixedStep ) time = frame * fixedStep;
+  knot.rotation.y = time / 3000;
+  knot.rotation.x = time / 5000;
+  renderer.render( scene, camera );
+  if ( ++ frame === stopFrame ) window.triStopped = true;
+}
+</script>
+</body></html>

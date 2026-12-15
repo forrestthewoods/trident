@@ -1,0 +1,71 @@
+<!doctype html>
+<!-- Reference: three.js's webgl_postprocessing_unreal_bloom, for pixel comparison with
+     examples/postprocessing_unreal_bloom. Without lil-gui and Stats; the model is loaded before
+     the loop starts, like the C port. -->
+<html><head><meta charset="utf-8"><title>three.js reference: postprocessing_unreal_bloom</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}</style></head>
+<body>
+<script type="importmap">{ "imports": { "three": "./three/three.module.js", "three/addons/": "./jsm/" } }</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+const qs = new URLSearchParams(location.search);
+const stopFrame = Number(qs.get('stopFrame') || 0);
+const fixedStep = Number(qs.get('fixedStep') || 16.6667);
+let frame = 0;
+
+const params = { threshold: 0, strength: 1, radius: 0.5, exposure: 1 };
+const timer = new THREE.Timer();
+timer._startTime = 0;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 1, 100);
+camera.position.set(-5, 2.5, -3.5);
+scene.add(camera);
+scene.add(new THREE.AmbientLight(0xcccccc));
+const pointLight = new THREE.PointLight(0xffffff, 100);
+camera.add(pointLight);
+
+const gltf = await new GLTFLoader().loadAsync('models/gltf/PrimaryIonDrive.glb');
+const model = gltf.scene;
+scene.add(model);
+const mixer = new THREE.AnimationMixer(model);
+const clip = gltf.animations[0];
+mixer.clipAction(clip.optimize()).play();
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.appendChild(renderer.domElement);
+
+const renderScene = new RenderPass(scene, camera);
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+bloomPass.threshold = params.threshold;
+bloomPass.strength = params.strength;
+bloomPass.radius = params.radius;
+const outputPass = new OutputPass();
+const composer = new EffectComposer(renderer);
+composer.addPass(renderScene);
+composer.addPass(bloomPass);
+composer.addPass(outputPass);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.maxPolarAngle = Math.PI * 0.5;
+controls.minDistance = 3;
+controls.maxDistance = 8;
+
+renderer.setAnimationLoop(function animate() {
+  if (stopFrame && frame >= stopFrame) return;
+  timer.update(frame * fixedStep);
+  const delta = timer.getDelta();
+  mixer.update(delta);
+  composer.render();
+  if (++frame === stopFrame) window.triStopped = true;
+});
+</script>
+</body></html>

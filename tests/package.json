@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "description": "trident tests: cross-checks trident against the real three.js",
+  "type": "module",
+  "devDependencies": {
+    "three": "0.187.0"
+  }
+}

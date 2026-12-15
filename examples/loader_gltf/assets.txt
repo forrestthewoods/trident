@@ -1,0 +1,2 @@
+textures/equirectangular/royal_esplanade_2k.hdr.jpg
+models/gltf/DamagedHelmet/glTF-Binary/DamagedHelmet.glb

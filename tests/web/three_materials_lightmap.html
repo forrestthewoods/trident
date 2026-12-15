@@ -1,0 +1,110 @@
+<!doctype html>
+<!-- Reference: examples/materials_lightmap written with the real three.js, for pixel comparison. -->
+<html><head><meta charset="utf-8"><title>three.js reference: materials_lightmap</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}</style></head>
+<body>
+<script type="importmap">{ "imports": { "three": "./three/three.module.js" } }</script>
+<script type="module">
+import * as THREE from 'three';
+const qs = new URLSearchParams(location.search);
+const fixedStep = Number(qs.get('fixedStep') || 0), stopFrame = Number(qs.get('stopFrame') || 0);
+let frame = 0;
+
+function checker( size, cells ) {
+  const data = new Uint8Array( size * size * 4 );
+  for ( let y = 0; y < size; y ++ ) for ( let x = 0; x < size; x ++ ) {
+    const on = ( Math.floor( x * cells / size ) + Math.floor( y * cells / size ) ) & 1;
+    const p = ( y * size + x ) * 4;
+    data[ p ] = on ? 230 : 60; data[ p + 1 ] = on ? 200 : 90; data[ p + 2 ] = on ? 150 : 140; data[ p + 3 ] = 255;
+  }
+  return new THREE.DataTexture( data, size, size );
+}
+
+function bakedLight( size ) {
+  const f = Math.fround;
+  const data = new Uint8Array( size * size * 4 );
+  for ( let y = 0; y < size; y ++ ) for ( let x = 0; x < size; x ++ ) {
+    const u = f( f( x + 0.5 ) / size ), v = f( f( y + 0.5 ) / size );
+    const d = f( Math.sqrt( f( f( f( u - f( 0.3 ) ) * f( u - f( 0.3 ) ) ) + f( f( v - f( 0.7 ) ) * f( v - f( 0.7 ) ) ) ) ) );
+    const l = Math.max( 0, f( 1 - f( d * f( 1.6 ) ) ) );
+    const p = ( y * size + x ) * 4;
+    data[ p ] = Math.trunc( f( 255 * l ) );
+    data[ p + 1 ] = Math.trunc( f( f( f( 220 * l ) * l ) ) );
+    data[ p + 2 ] = Math.trunc( f( 40 + f( 120 * f( 1 - l ) ) ) );
+    data[ p + 3 ] = 255;
+  }
+  return new THREE.DataTexture( data, size, size );
+}
+
+function addUv1( g ) {
+  const uv = g.getAttribute( 'uv' );
+  const dst = new Float32Array( uv.count * 2 );
+  for ( let i = 0; i < uv.count * 2; i ++ ) dst[ i ] = Math.fround( uv.array[ i ] * 0.5 ) + 0.25;
+  g.setAttribute( 'uv1', new THREE.BufferAttribute( dst, 2 ) );
+}
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color( 0x10141a );
+const camera = new THREE.PerspectiveCamera( 45, window.innerWidth / window.innerHeight, 0.1, 100 );
+camera.position.set( 0, 3.2, 9 );
+camera.lookAt( 0, 0.4, 0 );
+
+const renderer = new THREE.WebGLRenderer( { preserveDrawingBuffer: true } );
+renderer.setSize( window.innerWidth, window.innerHeight );
+renderer.setAnimationLoop( animate );
+document.body.appendChild( renderer.domElement );
+
+const map = checker( 64, 8 );
+map.colorSpace = THREE.SRGBColorSpace;
+map.wrapS = map.wrapT = THREE.RepeatWrapping;
+map.magFilter = map.minFilter = THREE.LinearFilter;
+map.repeat.set( 2, 3 );
+map.offset.set( 0.1, 0.25 );
+map.rotation = 0.3;
+map.center.set( 0.5, 0.5 );
+map.needsUpdate = true;
+
+const lightMap = bakedLight( 32 );
+lightMap.channel = 1;
+lightMap.magFilter = lightMap.minFilter = THREE.LinearFilter;
+lightMap.needsUpdate = true;
+
+scene.add( new THREE.AmbientLight( 0x404050, 0.5 ) );
+const sun = new THREE.DirectionalLight( 0xffffff, 1.2 );
+sun.position.set( 3, 5, 4 );
+scene.add( sun );
+
+const groundGeo = new THREE.PlaneGeometry( 14, 8, 1, 1 );
+addUv1( groundGeo );
+const groundMat = new THREE.MeshStandardMaterial( { color: 0x9aa4b0, roughness: 0.8, lightMap, lightMapIntensity: 2 } );
+const ground = new THREE.Mesh( groundGeo, groundMat );
+ground.rotation.x = - Math.PI / 2;
+ground.position.y = - 0.6;
+scene.add( ground );
+
+const boxGeo = new THREE.BoxGeometry( 1.4, 1.4, 1.4, 1, 1, 1 );
+addUv1( boxGeo );
+const mats = [
+  new THREE.MeshBasicMaterial( { map, lightMap, lightMapIntensity: 3 } ),
+  new THREE.MeshLambertMaterial( { map, lightMap, lightMapIntensity: 1.5 } ),
+  new THREE.MeshPhongMaterial( { map, lightMap, shininess: 60 } ),
+  new THREE.MeshStandardMaterial( { map, lightMap, roughness: 0.4, lightMapIntensity: 2 } ),
+];
+const boxes = [];
+for ( let i = 0; i < 4; i ++ ) {
+  const b = new THREE.Mesh( boxGeo, mats[ i ] );
+  b.position.set( - 3.3 + i * 2.2, 0.4, 0 );
+  b.rotation.x = 0.35;
+  scene.add( b );
+  boxes.push( b );
+}
+
+function animate( time ) {
+  if ( stopFrame && frame >= stopFrame ) return;
+  if ( fixedStep ) time = frame * fixedStep;
+  for ( let i = 0; i < 4; i ++ ) boxes[ i ].rotation.y = time / 4000 + i * 0.4;
+  renderer.render( scene, camera );
+  if ( ++ frame === stopFrame ) window.triStopped = true;
+}
+</script>
+</body></html>
