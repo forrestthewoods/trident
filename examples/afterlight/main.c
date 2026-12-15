@@ -208,8 +208,8 @@ static const float GRID_ORIGIN[3] = { -14.95f, -2.91f, -31.9f };
 static float* probes;        /* [z][y][x][side][rgb], decoded */
 static uint8_t* probeValid;  /* probes buried in walls are black: skipped when blending */
 static float outsideIrradiance[6][3];
-static float giScale = 0.6f;
-static float giTint[3] = { 0.65f, 1.0f, 1.7f };   /* the bake reads warm next to Afterlight's grade */
+static float giScale = 0.9f;
+static float giTint[3] = { 0.55f, 1.0f, 2.0f };   /* Afterlight's shadows read bluer than the bake: 8-view stats, 2026-12-15 */
 static bool useVertexColors = true;
 static float roofShade = 0.45f;
 static const char* colorParam;   /* gi= URL knob, for checking the baked light against the sun */ /* the yard is outside the grid: one ambient cube for it */
@@ -978,7 +978,7 @@ static void build_post(void) {
     post_set_vec3("wetMax0", tri_vec3(5.5f, 0.12f, 17.5f));
     tri_shader_material_set_vec4(postMaterial, "wetMin1", tri_vec4(-11.5f, -2.95f, -12.5f, 0.9f * wetK));
     post_set_vec3("wetMax1", tri_vec3(-1.5f, -0.3f, 12.5f));
-    float knob[12] = { 0.0016f, 30.0f, 0.04f, 0.006f, 0.85f, 0.012f, 0.035f, 1.0f, 0.45f, 0.4f, 1.1f, 1.0f };
+    float knob[12] = { 0.0016f, 30.0f, 0.10f, 0.006f, 0.85f, 0.012f, 0.035f, 1.0f, 1.0f, 0.4f, 1.1f, 1.0f };
     const char* names[12] = { "density", "maxDistance", "distortion", "fringe", "vignette", "flare", "grain", "shafts", "reflections",
                               "contrast", "saturation", "frame" };
     for (int i = 0; i < 12; i++) {
@@ -1179,15 +1179,18 @@ static double al_gpu_end(void) { return -1; }
 static double al_now_ms(void) { return 0; }   /* native: frame interval only */
 #endif
 
-static struct { double sumFrame, sumGpu, sumCpu; int n, nGpu; double shownAt; char text[96]; } perf;
+static struct { double sumFrame, sumGpu, sumCpu; int n, nGpu; double shownAt; int calls, triangles; char text[128], text2[64]; } perf;
 
 static void perf_add(double frameMs, double gpuMs, double cpuMs, double time) {
     perf.sumFrame += frameMs; perf.sumCpu += cpuMs; perf.n++;
     if (gpuMs >= 0) { perf.sumGpu += gpuMs; perf.nGpu++; }
     if (time - perf.shownAt < 500 || perf.n == 0) return;
     double f = perf.sumFrame / perf.n, c = perf.sumCpu / perf.n;
-    if (perf.nGpu) snprintf(perf.text, sizeof(perf.text), "GPU %.1f ms   frame %.1f ms (%.0f fps)   CPU %.1f ms", perf.sumGpu / perf.nGpu, f, 1000.0 / f, c);
-    else snprintf(perf.text, sizeof(perf.text), "frame %.1f ms (%.0f fps)   CPU %.1f ms   (no GPU timer here)", f, 1000.0 / f, c);
+    char gpu[32] = "no GPU timer here";
+    if (perf.nGpu) snprintf(gpu, sizeof(gpu), "GPU %.1f ms", perf.sumGpu / perf.nGpu);
+    snprintf(perf.text, sizeof(perf.text), "%s   frame %.1f ms (%.0f fps)   CPU %.1f ms", gpu, f, 1000.0 / f, c);
+    snprintf(perf.text2, sizeof(perf.text2), "%d draws, %.2fM triangles", perf.calls, perf.triangles / 1e6);
+    if (bench && !benchResult[0]) printf("perf: %s | %s\n", perf.text, perf.text2);
     perf.sumFrame = perf.sumGpu = perf.sumCpu = 0; perf.n = perf.nGpu = 0;
     perf.shownAt = time;
 }
@@ -1195,9 +1198,11 @@ static void perf_add(double frameMs, double gpuMs, double cpuMs, double time) {
 static void draw_perf(void) {
     if (!perf.text[0]) return;
     float W = (float)tri_window_inner_width();
-    float size = fminf(14.0f, W / 34.0f), tw = tri_ui_text_width(size, perf.text);
-    tri_ui_rect(W - tw - 28, 8, tw + 20, size * 1.6f + 10, 8, 0x000000, 0.55f);
-    tri_ui_text(W - tw - 18, 13, size, 0xffffff, 0.9f, perf.text);
+    float size = fminf(14.0f, W / 40.0f), lh = size * 1.45f;
+    float tw = fmaxf(tri_ui_text_width(size, perf.text), tri_ui_text_width(size, perf.text2));
+    tri_ui_rect(W - tw - 40, 8, tw + 32, lh * 2 + 12, 8, 0x000000, 0.55f);
+    tri_ui_text_aligned(0, 14, W - 24, size, TRI_UI_ALIGN_RIGHT, 0xffffff, 0.9f, perf.text);
+    tri_ui_text_aligned(0, 14 + lh, W - 24, size, TRI_UI_ALIGN_RIGHT, 0xffffff, 0.75f, perf.text2);
 }
 
 static void animate(double time, void* user) {
@@ -1225,6 +1230,8 @@ static void animate(double time, void* user) {
     if (bench) draw_bench();
     if (showUi) draw_perf();
     double gpuMs = al_gpu_end();
+    TriRenderInfo ri = tri_renderer_info(renderer);
+    perf.calls = ri.calls; perf.triangles = ri.triangles;
     if (lastTime >= 0) perf_add(time - lastTime, gpuMs, al_now_ms() - cpuStart, time);
     lastTime = time;
 }

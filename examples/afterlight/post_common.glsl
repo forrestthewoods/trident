@@ -82,7 +82,7 @@ float valueNoise( vec2 p ) {
 
 float puddles( vec2 xz ) {
 	float n = valueNoise( xz * 0.55 ) * 0.6 + valueNoise( xz * 1.7 ) * 0.28 + valueNoise( xz * 5.1 ) * 0.12;
-	return smoothstep( 0.40, 0.50, n );
+	return smoothstep( 0.50, 0.56, n );   // about a quarter of the floor: separate dark puddles
 }
 
 // march the reflected ray in world space, testing each step against the depth buffer
